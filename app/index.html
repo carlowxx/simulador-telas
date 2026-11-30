@@ -362,6 +362,10 @@ details.fold[open]{padding-bottom:10px}
       <div class="mrow"><span class="mdot" style="background:#f5c542"></span><b>Lateral</b><span class="small" id="sideTxt">—</span><button class="btn sm" id="bSide">Marcar</button></div>
       <p class="small" style="margin:0">Para a parede que vem na sua direção. Clique 4 pontos: <b style="color:var(--text)">1</b> topo e <b style="color:var(--text)">2</b> base da quina (onde ela encontra a parede do fundo), <b style="color:var(--text)">3</b> topo e <b style="color:var(--text)">4</b> base num ponto mais à frente, e diga a distância até a quina. O que você colocar nela fica em perspectiva.</p>
       <div class="links"><button class="link hide" id="bSideDel">Remover parede lateral</button></div>
+      <h5 class="sect">Parede em ângulo (perspectiva real)</h5>
+      <div class="mrow"><span class="mdot" style="background:#a78bfa"></span><b>Parede</b><span class="small" id="planeTxt">—</span><button class="btn sm" id="bPlane">Marcar</button></div>
+      <p class="small" style="margin:0">Para parede que não está de frente. Clique nos <b style="color:var(--text)">4 cantos</b> de algo retangular nela (ex.: uma placa do granito) e diga a largura e a altura. A perspectiva e a lente saem da própria foto: a tela colocada ali fica com os mesmos pontos de fuga, lateral e sombra reais.</p>
+      <div id="planeList"></div>
       <h5 class="sect">Conferir</h5>
       <div class="mrow"><span class="mdot" style="background:#0ea5a4"></span><b>Régua</b><span class="small" id="rulerTxt"></span><button class="btn sm" id="bRuler">Medir</button></div>
       <p class="small" style="margin:0">Meça qualquer coisa na foto (porta, botoeira) para conferir com o croqui. Não sai na imagem baixada.</p>
@@ -383,6 +387,7 @@ details.fold[open]{padding-bottom:10px}
           <div class="row" style="margin:4px 0 6px">Referência <select id="refSel" class="fld" style="width:auto;min-width:120px;text-align:left"></select></div>
           <div class="seg" id="refSeg"><button data-ra="">Livre</button><button data-ra="top">Topo na linha</button><button data-ra="bottom">Base na linha</button></div>
         </div>
+        <div class="row hide" id="wallRow" style="margin:0 0 8px">Parede <select id="wallSel" class="fld" style="width:auto;min-width:150px;text-align:left"></select></div>
         <button class="btn" id="bAuto">Posição automática</button>
         <div id="tiltBox">
           <button class="btn" id="bTurn" title="Os pontos da tela passam a girar e inclinar em vez de mudar o tamanho (tecla P)" style="margin-top:12px;width:100%">Perspectiva: girar / inclinar com os pontos (P)</button>
@@ -941,19 +946,63 @@ function newObj(m) {
    - itens na parede lateral ficam em perspectiva (crescem ao se aproximar);
    - rack e condulete são caixas 3D (faces calculadas pela câmera) e se escondem um atrás do outro pela profundidade. */
 let WALL = null, WALL_U = 0, pendingWall = null, sidePend = null, refPend = null;
-function inWall(w, fn, ref) { const pw = WALL, pu = WALL_U; WALL = w === 'side' ? 'side' : null; WALL_U = ref ? ref[0] : 0; try { return fn(); } finally { WALL = pw; WALL_U = pu; } }
-const wallOf = it => (it && it.wall === 'side' && cur && cur.calib && cur.calib.sideH) ? 'side' : null;
+function inWall(w, fn, ref) { const pw = WALL, pu = WALL_U; WALL = w === 'side' || isPlaneW(w) ? w : null; WALL_U = ref ? ref[0] : 0; try { return fn(); } finally { WALL = pw; WALL_U = pu; } }
+const isPlaneW = w => typeof w === 'string' && w.startsWith('pl_');
+const planeOf = (p, id) => ((p && p.calib && p.calib.planes) || []).find(q => q.id === id && q.H) || null;
+const wallOf = it => { if (!it || !cur || !cur.calib) return null; if (isPlaneW(it.wall)) return it.type === 'screen' && planeOf(cur, it.wall) ? it.wall : null; return it.wall === 'side' && cur.calib.sideH ? 'side' : null; };
+/* Parede em ângulo: a pessoa clica os 4 cantos de algo retangular nela (uma placa do revestimento) e diz o tamanho.
+   Desse retângulo sai a perspectiva exata daquela parede (homografia) e, dela, a lente e a posição da câmera
+   (calibração por uma vista: as bordas do retângulo são perpendiculares e têm a proporção informada).
+   Com a câmera, qualquer ponto afastado da parede é projetado de verdade: lateral do aparelho, sombra, giro. */
+function solvePlane(p, pl) {
+  const [A, B, C, D] = pl.pts, H = homography([[0, 0], [pl.wcm, 0], [pl.wcm, pl.hcm], [0, pl.hcm]], [A, B, C, D]); if (!H) return false;
+  const Hi = hInv(H); if (!Hi) return false;
+  const cx = p.w / 2, cy = p.h / 2, big = Math.max(p.w, p.h);
+  const h11 = H[0] - cx * H[6], h12 = H[1] - cx * H[7], h13 = H[2] - cx * H[8], h21 = H[3] - cy * H[6], h22 = H[4] - cy * H[7], h23 = H[5] - cy * H[8], h31 = H[6], h32 = H[7], h33 = H[8];
+  // as duas condições (bordas perpendiculares; mesmo comprimento em cm) dão o foco da lente
+  let num = 0, den = 0;
+  for (const [n, d] of [[-(h11 * h12 + h21 * h22), h31 * h32], [-(h11 * h11 + h21 * h21 - h12 * h12 - h22 * h22), h31 * h31 - h32 * h32]]) {
+    if (Math.abs(d) < 1e-16) continue; const f2 = n / d; if (f2 > 0 && isFinite(f2)) { num += f2 * Math.abs(d); den += Math.abs(d); }
+  }
+  let f = den ? Math.sqrt(num / den) : 0.75 * p.w; const ok = den > 0 && f > 0.3 * big && f < 4 * big; if (!ok) f = 0.75 * p.w;
+  const m1 = [h11 / f, h21 / f, h31], m2 = [h12 / f, h22 / f, h32], m3 = [h13 / f, h23 / f, h33], nr = v => Math.hypot(...v);
+  let lam = 2 / (nr(m1) + nr(m2)); if (lam * m3[2] < 0) lam = -lam;
+  const r1 = m1.map(v => v * lam), r2 = m2.map(v => v * lam), t = m3.map(v => v * lam);
+  let r3 = [r1[1] * r2[2] - r1[2] * r2[1], r1[2] * r2[0] - r1[0] * r2[2], r1[0] * r2[1] - r1[1] * r2[0]]; const l3 = nr(r3) || 1; r3 = r3.map(v => v / l3);
+  if (r3[0] * t[0] + r3[1] * t[1] + r3[2] * t[2] > 0) r3 = r3.map(v => -v);   // normal apontando para a câmera (para fora da parede)
+  Object.assign(pl, {H, Hi, f, fOk: ok, r1, r2, r3, t, pcx: cx, pcy: cy});
+  return true;
+}
+const plane3 = (pl, X, Y, o) => [0, 1, 2].map(k => pl.r1[k] * X + pl.r2[k] * Y + pl.r3[k] * o + pl.t[k]);
+function planeImg(pl, X, Y, o) { const P = plane3(pl, X, Y, o), z = Math.max(1e-3, P[2]); return [pl.pcx + pl.f * P[0] / z, pl.pcy + pl.f * P[1] / z]; }
+const planePx = pl => { const P = plane3(pl, pl.wcm / 2, pl.hcm / 2, 0); return pl.f / Math.max(1e-3, P[2]); };
+function orderQuad(pts) {   // cantos em qualquer ordem -> topo-esq, topo-dir, base-dir, base-esq
+  const c = [pts.reduce((t, q) => t + q[0], 0) / 4, pts.reduce((t, q) => t + q[1], 0) / 4];
+  const s = pts.slice().sort((a, b) => Math.atan2(a[1] - c[1], a[0] - c[0]) - Math.atan2(b[1] - c[1], b[0] - c[0]));
+  let k = 0; s.forEach((q, i) => { if (q[0] + q[1] < s[k][0] + s[k][1]) k = i; });
+  return [0, 1, 2, 3].map(i => s[(k + i) % 4]);
+}
+function planeAtImg(pt) {   // clique dentro (ou perto) de um retângulo marcado: a tela vai para aquela parede
+  let best = null, bd = 1e18;
+  for (const pl of (cur && cur.calib && cur.calib.planes) || []) {
+    if (!pl.H) continue; const c = [pl.pts.reduce((t, q) => t + q[0], 0) / 4, pl.pts.reduce((t, q) => t + q[1], 0) / 4];
+    if (inPoly(pt, pl.pts.map(q => [c[0] + (q[0] - c[0]) * 2.2, c[1] + (q[1] - c[1]) * 2.2]))) { const d = dist(pt, c); if (d < bd) { bd = d; best = pl.id; } }
+  }
+  return best;
+}
 const refPt = it => !it ? null : it.pts ? (it.pts.length ? [(it.pts[0][0] + it.pts[it.pts.length - 1][0]) / 2, (it.pts[0][1] + it.pts[it.pts.length - 1][1]) / 2] : null) : it.x != null ? [it.x + (it.W || 0) / 2, it.y + (it.H || 0) / 2] : null;
 function lineX(a, b, c, d) { const x1 = b[0] - a[0], y1 = b[1] - a[1], x2 = d[0] - c[0], y2 = d[1] - c[1], den = x1 * y2 - y1 * x2; if (Math.abs(den) < 1e-9) return null; const t = ((c[0] - a[0]) * y2 - (c[1] - a[1]) * x2) / den; return [a[0] + x1 * t, a[1] + y1 * t]; }
 function proj(p, P) { const c = p.calib.cam, Z = Math.max(1, P[2]); return [c.cx + c.fx * P[0] / Z, c.cy + c.fy * P[1] / Z]; }
 // ponto 3D de um ponto da parede (em cm), afastado "o" cm da parede para dentro do ambiente
 function wall3(p, w, q, o = 0) {
+  if (isPlaneW(w)) { const pl = planeOf(p, w); if (pl) return plane3(pl, q[0], q[1], o); }
   const c = p.calib.cam;
   if (w === 'side' && c.Xs != null) { const sg = Math.sign(c.Xs) || 1; return [c.Xs - sg * o, q[1] + c.oy, c.Zb - q[0]]; }
   return [q[0] + c.ox, q[1] + c.oy, c.Zb - o];
 }
 // a foto clicada fica na parede lateral? (do lado de lá da quina)
 function wallAtImg(pt) {
+  if (tool === 'place') { const pw = planeAtImg(pt); if (pw) return pw; }
   const c = cur && cur.calib; if (!c || !c.side || !c.sideH || !c.cam || c.cam.Xs == null) return null;
   const [TC, BC] = c.side.pts, t = (pt[1] - TC[1]) / ((BC[1] - TC[1]) || 1), xc = TC[0] + (BC[0] - TC[0]) * t;
   return (c.cam.Xs > 0 ? pt[0] > xc + 2 : pt[0] < xc - 2) ? 'side' : null;
@@ -982,7 +1031,9 @@ function rebuildCalib(p) {
   const vf = vertFit(p, c, A, sx, sy); c.vfit = !!vf;
   if (vf) c.pts = [[0, 0], [w, 0], [w, h], [0, h]].map(q => hApply(vf, q[0], q[1]));
   // câmera: sem parede lateral, foco estimado em 0,75 × a largura da foto; com ela, ponto de fuga e distância reais
-  let cx = p.w / 2, cy = p.h * 0.45, Zb = 0.75 * p.w / sx, Xs = null;
+  for (const pl of c.planes || []) if (!solvePlane(p, pl)) delete pl.H;
+  const fpl = (c.planes || []).filter(pl => pl.H && pl.fOk).map(pl => pl.f), fl = fpl.length ? fpl.reduce((t, v) => t + v, 0) / fpl.length : 0.75 * p.w;
+  let cx = p.w / 2, cy = fpl.length ? p.h / 2 : p.h * 0.45, Zb = fl / sx, Xs = null;
   const sd = c.side;
   if (sd && sd.pts && sd.pts.length === 4 && sd.dcm > 0) {
     const [TC, BC, TF, BF] = sd.pts, vp = lineX(TC, TF, BC, BF);
@@ -1026,13 +1077,14 @@ function vertFit(p, c, A, sx, sy) {
 function getCalib(p) {
   const c = p && p.calib; if (!c) return null;
   if (WALL === 'side' && c.sideH) return {H: c.sideH, Hi: c.sideHi};   // item na parede lateral: perspectiva dela
+  if (isPlaneW(WALL)) { const pl = planeOf(p, WALL); if (pl) return {H: pl.H, Hi: pl.Hi}; }   // parede em ângulo
   const H = homography([[0, 0], [c.w, 0], [c.w, c.h], [0, c.h]], c.pts); if (!H) return null;
   return {H, Hi: hInv(H)};
 }
 const toImg = (p, q) => hApply(getCalib(p).H, q[0], q[1]);
 const toPlane = (p, q) => hApply(getCalib(p).Hi, q[0], q[1]);
 function kxy() { return 1; }   // o plano já está em cm reais nas duas direções
-const pxPerCm = p => (WALL === 'side' && p.calib.cam && p.calib.cam.Xs != null) ? p.calib.cam.fy / Math.max(1, p.calib.cam.Zb - WALL_U) : (p.calib.pts[1][0] - p.calib.pts[0][0]) / p.calib.w;
+const pxPerCm = p => (isPlaneW(WALL) && planeOf(p, WALL)) ? planePx(planeOf(p, WALL)) : (WALL === 'side' && p.calib.cam && p.calib.cam.Xs != null) ? p.calib.cam.fy / Math.max(1, p.calib.cam.Zb - WALL_U) : (p.calib.pts[1][0] - p.calib.pts[0][0]) / p.calib.w;
 const hPlane = (p, s) => s.H * kxy(p);
 function floorImg(p) { const c = p && p.calib; if (!c || c.noFloor) return null; if (c.floor) return c.floor; return c.hl ? (c.hl[0][1] > c.hl[1][1] ? c.hl[0] : c.hl[1]) : null; }
 function ceilImg(p) { const c = p && p.calib; if (!c || c.noCeil) return null; if (c.ceil) return c.ceil; return c.hl ? (c.hl[0][1] < c.hl[1][1] ? c.hl[0] : c.hl[1]) : null; }
@@ -1047,11 +1099,12 @@ const refsOf = p => (p && p.calib && p.calib.refs) || [];
 const refY = (p, r) => inWall(null, () => toPlane(p, r.img)[1]);
 const refById = (p, id) => refsOf(p).find(r => r.id === id) || refsOf(p)[0] || null;
 function applyRef(p, s) {
-  if (!s || !s.refAlign || !p.calib) return false; const r = refById(p, s.refId); if (!r) return false;
+  if (!s || !s.refAlign || !p.calib || isPlaneW(s.wall)) return false; const r = refById(p, s.refId); if (!r) return false;
   const y = refY(p, r); s.y = +(s.refAlign === 'top' ? y : y - hPlane(p, s)).toFixed(2); s.glued = false; return true;
 }
 const refHeight = (p, r) => { if (r.cm != null) return r.cm; const fy = floorPlaneY(p); return fy != null ? fy - refY(p, r) : null; };
 function autoPlace(p, s) {
+  if (isPlaneW(s.wall) && planeOf(p, s.wall)) return;   // na parede em ângulo a tela fica onde foi colocada
   const fy = floorPlaneY(p), cy = ceilPlaneY(p), hp = hPlane(p, s);
   if (s.region) s.x = +(((s.region[0] + s.region[1]) / 2) - s.W / 2).toFixed(1);
   let top = null; s.glued = false;
@@ -1069,7 +1122,7 @@ function changeCalib0(p, fn) {
   const nc = getCalib(p);
   if (!nc) { p.calib = oldC; return false; }
   if (oldH) for (const it of p.items) {
-    if (it.wall === 'side') continue;   // itens da parede lateral ficam em cm dela
+    if (it.wall === 'side' || isPlaneW(it.wall)) continue;   // itens da parede lateral / em ângulo ficam em cm dela
     if (it.type === 'screen' || it.type === 'box') {
       const ci = hApply(oldH.H, it.x + it.W / 2, it.y), q = hApply(nc.Hi, ci[0], ci[1]);
       it.x = +(q[0] - it.W / 2).toFixed(1); it.y = +q[1].toFixed(1);
@@ -1196,7 +1249,8 @@ function screenDevice(p, s) {
   const nY = sn, nO0 = cs, nX = -nO0 * sp, nO = nO0 * cp;   // direção para onde a tela aponta
   const P3 = (i, d) => { const u = U[i], o = Op[i]; return [xm + u * cp - o * sp + nX * d, Yp[i] + nY * d, u * sp + o * cp + nO * d]; };
   // posição na foto de um ponto afastado "o" cm da parede: a régua da foto dá o ponto na parede, a câmera dá o afastamento
-  const at3 = (x, y, o) => { const q = [x, y], b = toImg(p, q); if (!o) return b; const a0 = proj(p, wall3(p, w, q, 0)), a1 = proj(p, wall3(p, w, q, o)); return [b[0] + a1[0] - a0[0], b[1] + a1[1] - a0[1]]; };
+  const pl = isPlaneW(w) ? planeOf(p, w) : null;
+  const at3 = (x, y, o) => { if (pl) return planeImg(pl, x, y, o); const q = [x, y], b = toImg(p, q); if (!o) return b; const a0 = proj(p, wall3(p, w, q, 0)), a1 = proj(p, wall3(p, w, q, o)); return [b[0] + a1[0] - a0[0], b[1] + a1[1] - a0[1]]; };
   const B3 = [0, 1, 2, 3].map(i => P3(i, 0)), F3 = [0, 1, 2, 3].map(i => P3(i, D));
   const back = B3.map(P => at3(...P)), front = F3.map(P => at3(...P));
   const wallQ = Math.abs(ph) > 0.005 ? back : B3.map(P => toImg(p, [P[0], P[1]]));   // onde a sombra cai (girada: na própria parede em ângulo)
@@ -2172,6 +2226,20 @@ function drawOverlay0() {
     if (b) { const hw = defaults.canCm * pxPerCm(cur) / 2, dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1, nx = -dy / l * hw, ny = dx / l * hw;
       poly([[a[0] + nx, a[1] + ny], [b[0] + nx, b[1] + ny], [b[0] - nx, b[1] - ny], [a[0] - nx, a[1] - ny]], true); octx.fillStyle = 'rgba(255,210,63,.25)'; octx.fill(); octx.strokeStyle = '#ffd23f'; octx.lineWidth = 1.5; octx.stroke(); }
   }
+  if (c) {   // paredes em ângulo: retângulo de referência (lilás) e, perto dele, a extensão da parede
+    const showPl = curTab === 'medida' || tool === 'place' || (sel && isPlaneW(sel.wall));
+    for (const pl of c.planes || []) if (pl.H && showPl) {
+      octx.setLineDash([6, 4]); octx.strokeStyle = 'rgba(167,139,250,.95)'; octx.lineWidth = 1.8; poly(pl.pts, true); octx.stroke(); octx.setLineDash([]);
+      octx.fillStyle = 'rgba(167,139,250,.12)'; poly(pl.pts, true); octx.fill();
+      if (curTab === 'medida' || tool === 'place') { const q = P(mid(pl.pts[0], pl.pts[1])); tag(q[0], q[1] - 12, `${pl.name} · ${cm(pl.wcm)} × ${cm(pl.hcm)} cm`, '#7c5cd6'); }
+    }
+    const pp = tool === 'measPlane' ? (sidePend || pending) : [];
+    if (pp.length) {
+      const pts = pp.slice(); if (!sidePend && mouse && pts.length < 4) pts.push(mouse);
+      octx.strokeStyle = '#a78bfa'; octx.lineWidth = 2; poly(pts.length === 4 ? orderQuad(pts) : pts, pts.length === 4); octx.stroke();
+      pts.forEach((q, i) => { const s = P(q); octx.fillStyle = '#a78bfa'; octx.beginPath(); octx.arc(s[0], s[1], 5, 0, 7); octx.fill(); octx.fillStyle = '#140a2a'; octx.font = '700 10px Segoe UI'; octx.textAlign = 'center'; octx.textBaseline = 'middle'; octx.fillText(String(i + 1), s[0], s[1] + 0.5); });
+    }
+  }
   { const sd = c && c.side, show = sd && (curTab === 'medida' || CREATE_TOOLS.includes(tool) || tool === 'canup'), sp = tool === 'measSide' ? (sidePend || pending) : [];
     if (show && tool !== 'measSide') {
       const [TC, BC, TF, BF] = sd.pts; octx.setLineDash([7, 5]); octx.strokeStyle = 'rgba(245,197,66,.95)'; octx.lineWidth = 1.8; poly([TC, TF, BF, BC], true); octx.stroke(); octx.setLineDash([]);
@@ -2234,7 +2302,7 @@ function drawOverlay0() {
     octx.fillStyle = '#ffd23f'; octx.strokeStyle = '#000'; octx.lineWidth = 1; octx.beginPath(); octx.rect(s[0] - 4.5, s[1] - 4.5, 9, 9); octx.fill(); octx.stroke();
   }
   // lupa nos cliques de precisão
-  if (mouse && !asking && (tool.startsWith('meas') || ['place', 'can', 'canup', 'canline', 'pipe', 'curva', 'cond', 'rack', 'check', 'measSide', 'measRef'].includes(tool) || (drag && drag.kind === 'handle'))) {
+  if (mouse && !asking && (tool.startsWith('meas') || ['place', 'can', 'canup', 'canline', 'pipe', 'curva', 'cond', 'rack', 'check', 'measSide', 'measPlane', 'measRef'].includes(tool) || (drag && drag.kind === 'handle'))) {
     const R = 58, Z = 4, m = P(mouse); let lx = m[0] + 22, ly = m[1] + 22;
     if (lx + 2 * R > css.W) lx = m[0] - 22 - 2 * R; if (ly + 2 * R > css.H) ly = m[1] - 22 - 2 * R;
     const sw = (2 * R / Z) / sc;
@@ -2720,6 +2788,11 @@ function createAt(pt) {
     const a = pending[0], qa = toPlane(cur, a), qb = toPlane(cur, [pt[0], a[1]]), single = Math.abs(a[0] - pt[0]) * css.sc < 6; pending = [];
     pushUndo();
     const s = newObj(getModel(defaults.model)); if (WALL === 'side') s.wall = 'side';
+    if (isPlaneW(WALL)) {   // parede em ângulo: entra centrada no local escolhido, já na perspectiva daquela parede
+      s.wall = WALL; s.auto = false; const xc = single ? qa[0] : (qa[0] + qb[0]) / 2;
+      s.x = +(xc - s.W / 2).toFixed(1); s.y = +(qa[1] - hPlane(cur, s) / 2).toFixed(1); cur.items.push(s);
+      sel = s; tool = 'select'; render(); refreshUI(); flash('Tela na parede em ângulo: arraste para posicionar. A perspectiva vem da própria foto.'); return true;
+    }
     if (defaults.placeRef && refsOf(cur).length) { s.refAlign = defaults.placeRef; s.refId = refsOf(cur)[0].id; }
     s.region = single ? [qa[0], qa[0]] : [Math.min(qa[0], qb[0]), Math.max(qa[0], qb[0])]; s.regionY = qa[1];
     autoPlace(cur, s); cur.items.push(s);
@@ -2775,7 +2848,7 @@ ov.addEventListener('mousedown', e => {
   if (asking) { endAsk(true); return; }
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   const pt = evPt(e); mouse = pt;
-  const precise = tool === 'check' || tool === 'measSide' || tool === 'measRef' || tool === 'canline' || tool.startsWith('meas') || tool === 'can' || tool === 'pipe' || tool === 'canup' || (tool === 'place' && pending.length);
+  const precise = tool === 'check' || tool === 'measSide' || tool === 'measPlane' || tool === 'measRef' || tool === 'canline' || tool.startsWith('meas') || tool === 'can' || tool === 'pipe' || tool === 'canup' || (tool === 'place' && pending.length);
   if (!precise) {
     let h = null, best = 9 / css.sc;
     for (const c of getHandles()) { const dd = dist(c.pt, pt); if (dd < best) { best = dd; h = c; } }
@@ -2828,6 +2901,22 @@ ov.addEventListener('mousedown', e => {
       if (far && cur.calib.vfit) flash(`Linha "${r0.name}" marcada a ${cm(v)} cm, onde você clicou. A régua da foto foi ajustada para bater com ela (antes dava ${cm(off)} cm ali): telas e medidas agora respeitam a perspectiva.`);
       else if (far) flash(`Linha "${r0.name}" marcada onde você clicou (${cm(v)} cm). Pelas medidas da parede ali daria ${cm(off)} cm: confira a altura marcada (o pé da linha vermelha precisa estar no piso).`);
       else flash(`Linha "${r0.name}" marcada a ${cm(v)} cm do piso. Na tela, escolha Topo na linha ou Base na linha.`);
+    });
+    return;
+  }
+  if (tool === 'measPlane') {
+    pending.push(pt); if (pending.length < 4) { drawOverlay(); refreshUI(); return; }
+    const pts = orderQuad(pending.slice(0, 4)); pending = []; sidePend = pts; drawOverlay();
+    askCm(mid(pts[0], pts[1]), '', 'Largura do retângulo:', wv => {
+      if (wv == null) { sidePend = null; tool = 'select'; render(); refreshUI(); return; }
+      askCm(mid(pts[1], pts[2]), '', 'Altura do retângulo:', hv => {
+        sidePend = null; tool = 'select';
+        if (hv == null) { render(); refreshUI(); return; }
+        pushUndo(); const n = (cur.calib.planes || []).length, pl = {id: 'pl_' + newId(), name: `parede ${n + 2}`, pts, wcm: wv, hcm: hv};
+        changeCalib(cur, c => { (c.planes = c.planes || []).push(pl); });
+        if (!pl.H) { cur.calib.planes = cur.calib.planes.filter(x => x !== pl); rebuildCalib(cur); render(); refreshUI(); flash('Não deu para calcular: os 4 pontos precisam ser os cantos de um retângulo de verdade na parede.'); return; }
+        render(); refreshUI(); flash(`Parede em ângulo marcada${pl.fOk ? ' (lente da foto calculada)' : ''}. Na aba Elementos, coloque a tela clicando perto desse retângulo — ela entra na perspectiva dessa parede.`);
+      });
     });
     return;
   }
@@ -2980,7 +3069,7 @@ function pasteClip() {
 // guias de alinhamento: ao arrastar tela, rack ou condulete, gruda no centro da medida e nas bordas/centros dos outros
 function alignSnap(it) {
   const c = cur.calib, tx = 6 / css.sc / pxPerCm(cur), ty = 6 / css.sc / ((c.pts[3][1] - c.pts[0][1]) / c.h);
-  const xs = WALL === 'side' ? [] : [[c.w / 2, 'centro da medida']], ys = [];
+  const xs = WALL ? [] : [[c.w / 2, 'centro da medida']], ys = [];
   if (it.region && it.region[1] - it.region[0] > 1) xs.push([(it.region[0] + it.region[1]) / 2, 'centro do local']);
   for (const o of cur.items) { if (o === it || (o.type !== 'screen' && o.type !== 'box') || wallOf(o) !== wallOf(it)) continue; xs.push([o.x], [o.x + o.W / 2], [o.x + o.W]); ys.push([o.y], [o.y + o.H / 2], [o.y + o.H]); }
   let bx = null, by = null;
@@ -3057,6 +3146,7 @@ function hintHtml() {
     case 'measH': return `<b>Altura</b>: clique no ${ini}, do teto ao piso · <kbd>Shift</kbd> reta · <kbd>Esc</kbd> pula`;
     case 'measFloor': return 'Clique no <b>piso</b>, rente à parede';
     case 'measRef': return 'Clique na <b>altura da referência</b> (ex.: topo da botoeira) · <kbd>Shift</kbd> não precisa: a linha é sempre reta · <kbd>Esc</kbd> cancela';
+    case 'measPlane': return ['<b>Parede em ângulo</b>: clique no <b>1º canto</b> de algo retangular nessa parede (ex.: uma placa do revestimento)', 'Clique no <b>2º canto</b>', 'Clique no <b>3º canto</b>', 'Clique no <b>4º canto</b>'][Math.min(3, pending.length)] + ' · qualquer ordem · <kbd>Esc</kbd> cancela';
     case 'measSide': return ['<b>Parede lateral</b>: clique no <b>topo da quina</b> (onde ela encontra a parede do fundo)', 'Clique na <b>base da quina</b>', 'Clique no <b>topo da parede lateral</b>, num ponto mais à frente', 'Clique na <b>base</b>, alinhada com o ponto 3'][Math.min(3, pending.length)] + ' · <kbd>Esc</kbd> cancela';
     case 'check': return `<b>Régua</b>: clique no ${ini} do que quer medir · <kbd>Shift</kbd> reta · <kbd>Esc</kbd> sai`;
     case 'measCeil': return 'Clique no <b>teto</b>, rente à parede';
@@ -3133,6 +3223,9 @@ function refreshUI() {
     bs.classList.toggle('on', tool === 'measSide'); bs.textContent = tool === 'measSide' ? `Ponto ${(sidePend || pending).length + 1} de 4…` : sd ? 'Refazer' : 'Marcar';
     $('#sideTxt').innerHTML = !sd ? '—' : ok ? `<span style="color:#3ccf6e;font-weight:600">✓ ${cm(sd.dcm)} cm</span>` : '<span style="color:#e5a13a">pontos não fecham</span>';
     $('#bSideDel').classList.toggle('hide', !sd); }
+  { const pls = (cb && cb.planes) || [], bp = $('#bPlane'); bp.disabled = !cb; bp.style.opacity = cb ? '' : '.45'; bp.classList.toggle('on', tool === 'measPlane');
+    bp.textContent = tool === 'measPlane' ? `Canto ${(sidePend || pending).length + 1} de 4…` : pls.length ? '+ Outra' : 'Marcar';
+    $('#planeTxt').innerHTML = pls.length ? `<span style="color:#3ccf6e;font-weight:600">✓ ${pls.length}</span>` : '—'; renderPlanes(); }
   { const raw = rawRatio(cur), off = Math.abs(raw - 1) > 0.04, show = off || !!(cur && cur.origBlob), mode = (cb && cb.scaleMode) || 'xy';
     $('#scaleBox').classList.toggle('hide', !show);
     $('#scaleSeg').classList.toggle('hide', !off); $('#scaleHelp').classList.toggle('hide', !off); $('#bFixPhoto').classList.add('hide'); $('#bOrigPhoto').classList.toggle('hide', !(cur && cur.origBlob));
@@ -3156,6 +3249,9 @@ function refreshUI() {
   }
   // elementos
   const so = cb && sel && sel.type === 'screen' ? sel : null, m = so && getModel(so.model);
+  { const pls = ((cb && cb.planes) || []).filter(q => q.H), opts = [['', 'principal (do fundo)'], ...(cb && cb.sideH ? [['side', 'lateral']] : []), ...pls.map(q => [q.id, q.name + ' (em ângulo)'])];
+    $('#wallRow').classList.toggle('hide', !so || opts.length < 2);
+    if (so && opts.length >= 2) { const ws = $('#wallSel'), sig = opts.map(o => o.join(':')).join('|'); if (ws.dataset.sig !== sig) { ws.dataset.sig = sig; ws.innerHTML = opts.map(([v, t]) => `<option value="${v}"></option>`).join(''); [...ws.options].forEach((o, i) => o.textContent = opts[i][1]); } ws.value = wallOf(so) || ''; } }
   $('#elemIns').innerHTML = !cur ? '' : !cb ? 'Marque a medida da parede primeiro (aba <b>Medida</b>).'
     : tool === 'place' ? 'Clique <b>2 pontos</b> do local (início e fim) e a tela entra centralizada, no tamanho real. Para mais telas, repita em outro local.' : so ? '' : screensOf(cur).length ? 'Para outra tela em outro local, clique em <b>Adicionar outra tela</b> (ou num modelo).' : 'Escolha o modelo e clique em <b>Colocar tela</b>.';
   $('#bPlace').classList.toggle('on', tool === 'place');
@@ -3312,6 +3408,27 @@ function renderRefs() {
     box.appendChild(row);
   }
 }
+$('#bPlane').onclick = () => { if (!cur || !cur.calib) { flash('Marque antes a largura (e a altura) da parede principal.'); return; } endAsk(false); sel = null; sidePend = null; pending = []; setTool(tool === 'measPlane' ? 'select' : 'measPlane'); render(); };
+function renderPlanes() {
+  const box = $('#planeList'), pls = ((cur && cur.calib && cur.calib.planes) || []), sig = pls.map(q => q.id + q.name + q.wcm + q.hcm + !!q.H).join('|');
+  if (box.dataset.sig === sig) return; box.dataset.sig = sig; box.innerHTML = '';
+  for (const pl of pls) {
+    const n = cur.items.filter(i => i.wall === pl.id).length, row = document.createElement('div'); row.className = 'refrow';
+    row.innerHTML = `<input class="fld rname" maxlength="30"><span class="small" style="white-space:nowrap">${cm(pl.wcm)} × ${cm(pl.hcm)} cm${n ? ' · ' + n + ' tela' + (n > 1 ? 's' : '') : ''}</span><button class="lx" title="Remover parede">×</button>`;
+    const nm = row.querySelector('.rname'); nm.value = pl.name; nm.addEventListener('change', () => { pl.name = nm.value.trim() || 'parede'; scheduleSave(); render(); refreshUI(); });
+    nm.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') nm.blur(); });
+    row.querySelector('.lx').onclick = () => { pushUndo(); for (const it of cur.items) if (it.wall === pl.id) moveToWall(it, null); changeCalib(cur, c => { c.planes = c.planes.filter(x => x !== pl); }); scheduleSave(); render(); refreshUI(); };
+    box.appendChild(row);
+  }
+}
+// leva a tela para outra parede sem ela pular: o centro fica no mesmo lugar da foto
+function moveToWall(s, w) {
+  const c0 = inWall(wallOf(s), () => toImg(cur, [s.x + s.W / 2, s.y + hPlane(cur, s) / 2]));
+  if (w) s.wall = w; else delete s.wall;
+  const q = inWall(wallOf(s), () => toPlane(cur, c0));
+  s.x = +(q[0] - s.W / 2).toFixed(1); s.y = +(q[1] - hPlane(cur, s) / 2).toFixed(1); s.auto = false;
+  if (isPlaneW(w)) { s.yaw = 0; delete s.refAlign; delete s.refId; }   // a parede já dá o ângulo
+}
 $('#bSide').onclick = () => { if (!cur || !cur.calib || !cur.calib.hl) { flash('Marque antes a largura e a altura da parede do fundo.'); return; } endAsk(false); sel = null; sidePend = null; setTool(tool === 'measSide' ? 'select' : 'measSide'); render(); };
 $('#bSideDel').onclick = () => { if (!cur || !cur.calib) return; pushUndo(); delete cur.calib.side; rebuildCalib(cur); for (const it of cur.items) delete it.wall; render(); refreshUI(); flash('Parede lateral removida: os itens dela voltaram para a parede do fundo.'); };
 $('#bRuler').onclick = () => { if (!cur || !cur.calib) return; endAsk(false); sel = null; setTool(tool === 'check' ? 'select' : 'check'); render(); };
@@ -3390,7 +3507,8 @@ function bindSlider(id, key, fmt) {
 bindSlider('#sTilt', 'tilt', v => cm(v) + '°'); bindSlider('#sYaw', 'yaw', v => cm(v) + '°'); bindSlider('#sRoll', 'roll', v => cm(v) + '°');
 for (const [id, key] of [['#sTilt', 'tilt'], ['#sYaw', 'yaw'], ['#sRoll', 'roll']]) $(id).addEventListener('dblclick', () => { const s = selScreen(); if (!s) return; pushUndo(); s[key] = 0; render(); refreshUI(); });
 function setTurnMode(on) { turnMode = on; if (on && !(sel && sel.type === 'screen')) { const s = cur && screensOf(cur)[0]; if (s) sel = s; } render(); refreshUI(); flash(on ? 'Perspectiva ligada: puxe o ponto da lateral para virar a tela (parede em ângulo) e o de cima/baixo para inclinar. P ou Esc para sair.' : 'Perspectiva desligada: os pontos voltam a mudar o tamanho.'); }
-$('#bTurn').onclick = () => setTurnMode(!turnMode); bindSlider('#sShadow', 'shadow', v => Math.round(v * 100) + '%'); bindSlider('#sDist', 'shadowDist', cm); bindSlider('#sSoft', 'shadowSoft', cm);
+$('#bTurn').onclick = () => setTurnMode(!turnMode);
+$('#wallSel').onchange = () => { const s = selScreen(); if (!s) return; pushUndo(); moveToWall(s, $('#wallSel').value || null); render(); refreshUI(); }; bindSlider('#sShadow', 'shadow', v => Math.round(v * 100) + '%'); bindSlider('#sDist', 'shadowDist', cm); bindSlider('#sSoft', 'shadowSoft', cm);
 bindSlider('#sBright', 'bright'); bindSlider('#sGloss', 'gloss'); bindSlider('#sNoise', 'noise'); bindSlider('#sGlow', 'glow'); bindSlider('#sWall', 'wallRefl', v => Math.round(v * 100) + '%');
 $('#bWallAuto').onclick = () => { const s = selScreen(); if (!s) return; pushUndo(); s.wallRefl = null; render(); refreshUI(); };
 $('#sAuto').onchange = () => { const s = selScreen(); if (!s) return; pushUndo(); s.bright = $('#sAuto').checked ? null : +$('#sBright').value; render(); refreshUI(); };
