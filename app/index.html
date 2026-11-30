@@ -364,7 +364,8 @@ details.fold[open]{padding-bottom:10px}
       <div class="links"><button class="link hide" id="bSideDel">Remover parede lateral</button></div>
       <h5 class="sect">Parede em ângulo (perspectiva real)</h5>
       <div class="mrow"><span class="mdot" style="background:#a78bfa"></span><b>Parede</b><span class="small" id="planeTxt">—</span><button class="btn sm" id="bPlane">Marcar</button></div>
-      <p class="small" style="margin:0">Para parede que não está de frente. Clique nos <b style="color:var(--text)">4 cantos</b> de algo retangular nela (ex.: uma placa do granito) e diga a largura e a altura. A perspectiva e a lente saem da própria foto: a tela colocada ali fica com os mesmos pontos de fuga, lateral e sombra reais.</p>
+      <p class="small" style="margin:0">Para parede que não está de frente. Clique nos <b style="color:var(--text)">4 cantos</b> de algo retangular nela (ex.: uma placa do granito) e diga a largura e a altura <b style="color:var(--text)">se souber</b> (sem medida, deixe vazio e aperte Enter: o app estima pela perspectiva e pela parede principal). A tela colocada ali fica com os mesmos pontos de fuga, lateral e sombra reais.</p>
+      <p class="small" id="lensTxt" style="margin:4px 0 0"></p>
       <div id="planeList"></div>
       <h5 class="sect">Conferir</h5>
       <div class="mrow"><span class="mdot" style="background:#0ea5a4"></span><b>Régua</b><span class="small" id="rulerTxt"></span><button class="btn sm" id="bRuler">Medir</button></div>
@@ -955,27 +956,47 @@ const wallOf = it => { if (!it || !cur || !cur.calib) return null; if (isPlaneW(
    (calibração por uma vista: as bordas do retângulo são perpendiculares e têm a proporção informada).
    Com a câmera, qualquer ponto afastado da parede é projetado de verdade: lateral do aparelho, sombra, giro. */
 function solvePlane(p, pl) {
-  const [A, B, C, D] = pl.pts, H = homography([[0, 0], [pl.wcm, 0], [pl.wcm, pl.hcm], [0, pl.hcm]], [A, B, C, D]); if (!H) return false;
-  const Hi = hInv(H); if (!Hi) return false;
-  const cx = p.w / 2, cy = p.h / 2, big = Math.max(p.w, p.h);
-  const h11 = H[0] - cx * H[6], h12 = H[1] - cx * H[7], h13 = H[2] - cx * H[8], h21 = H[3] - cy * H[6], h22 = H[4] - cy * H[7], h23 = H[5] - cy * H[8], h31 = H[6], h32 = H[7], h33 = H[8];
-  // as duas condições (bordas perpendiculares; mesmo comprimento em cm) dão o foco da lente
-  let num = 0, den = 0;
-  for (const [n, d] of [[-(h11 * h12 + h21 * h22), h31 * h32], [-(h11 * h11 + h21 * h21 - h12 * h12 - h22 * h22), h31 * h31 - h32 * h32]]) {
-    if (Math.abs(d) < 1e-16) continue; const f2 = n / d; if (f2 > 0 && isFinite(f2)) { num += f2 * Math.abs(d); den += Math.abs(d); }
+  const pts = pl.pts, cx = p.w / 2, cy = p.h / 2, big = Math.max(p.w, p.h), unit = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  const cen = H => [H[0] - cx * H[6], H[1] - cx * H[7], H[2] - cx * H[8], H[3] - cy * H[6], H[4] - cy * H[7], H[5] - cy * H[8], H[6], H[7], H[8]];
+  const H1 = homography(unit, pts); if (!H1) return false;
+  const kw = pl.wcm > 0, kh = pl.hcm > 0, nr = v => Math.hypot(...v);
+  // lente: a da foto (EXIF); sem ela, a do retângulo quando as duas medidas existem (bordas perpendiculares + proporção); senão 26 mm
+  let f = lensF(p), fOk = false;
+  if (kw && kh) {
+    const [h11, h12, , h21, h22, , h31, h32] = cen(homography([[0, 0], [pl.wcm, 0], [pl.wcm, pl.hcm], [0, pl.hcm]], pts) || H1);
+    let num = 0, den = 0;
+    for (const [n, d] of [[-(h11 * h12 + h21 * h22), h31 * h32], [-(h11 * h11 + h21 * h21 - h12 * h12 - h22 * h22), h31 * h31 - h32 * h32]]) {
+      if (Math.abs(d) < 1e-16) continue; const f2 = n / d; if (f2 > 0 && isFinite(f2)) { num += f2 * Math.abs(d); den += Math.abs(d); }
+    }
+    const fr = den ? Math.sqrt(num / den) : 0; fOk = fr > 0.3 * big && fr < 4 * big; if (fOk && !p.f35) f = fr;
   }
-  let f = den ? Math.sqrt(num / den) : 0.75 * p.w; const ok = den > 0 && f > 0.3 * big && f < 4 * big; if (!ok) f = 0.75 * p.w;
-  const m1 = [h11 / f, h21 / f, h31], m2 = [h12 / f, h22 / f, h32], m3 = [h13 / f, h23 / f, h33], nr = v => Math.hypot(...v);
+  // proporção do retângulo pela perspectiva (com a lente): o que faltar de medida sai daqui
+  const u = cen(H1), asp = nr([u[0] / f, u[3] / f, u[6]]) / Math.max(1e-12, nr([u[1] / f, u[4] / f, u[7]]));
+  let W = pl.wcm, Hh = pl.hcm, est = '';
+  if (kw && !kh) { Hh = W / asp; est = 'altura'; }
+  else if (!kw && kh) { W = Hh * asp; est = 'largura'; }
+  else if (!kw && !kh) {
+    // sem medida nenhuma: a escala vem da parede principal naquele ponto da foto (as paredes se encontram por ali)
+    const c0 = [pts.reduce((t, q) => t + q[0], 0) / 4, pts.reduce((t, q) => t + q[1], 0) / 4], vpx = (dist(pts[0], pts[3]) + dist(pts[1], pts[2])) / 2;
+    const sy = inWall(null, () => { const a1 = toPlane(p, [c0[0], c0[1] - 10]), b1 = toPlane(p, [c0[0], c0[1] + 10]); return 20 / Math.max(1e-6, Math.abs(b1[1] - a1[1])); });
+    Hh = vpx / sy; W = Hh * asp; est = 'tudo';
+  }
+  if (!(W > 0.5 && Hh > 0.5 && isFinite(W) && isFinite(Hh))) return false;
+  const H = homography([[0, 0], [W, 0], [W, Hh], [0, Hh]], pts); if (!H) return false;
+  const Hi = hInv(H); if (!Hi) return false;
+  const [h11, h12, h13, h21, h22, h23, h31, h32, h33] = cen(H);
+  const m1 = [h11 / f, h21 / f, h31], m2 = [h12 / f, h22 / f, h32], m3 = [h13 / f, h23 / f, h33];
   let lam = 2 / (nr(m1) + nr(m2)); if (lam * m3[2] < 0) lam = -lam;
   const r1 = m1.map(v => v * lam), r2 = m2.map(v => v * lam), t = m3.map(v => v * lam);
   let r3 = [r1[1] * r2[2] - r1[2] * r2[1], r1[2] * r2[0] - r1[0] * r2[2], r1[0] * r2[1] - r1[1] * r2[0]]; const l3 = nr(r3) || 1; r3 = r3.map(v => v / l3);
   if (r3[0] * t[0] + r3[1] * t[1] + r3[2] * t[2] > 0) r3 = r3.map(v => -v);   // normal apontando para a câmera (para fora da parede)
-  Object.assign(pl, {H, Hi, f, fOk: ok, r1, r2, r3, t, pcx: cx, pcy: cy});
+  Object.assign(pl, {H, Hi, f, fOk, r1, r2, r3, t, pcx: cx, pcy: cy, ew: W, eh: Hh, est});
   return true;
 }
 const plane3 = (pl, X, Y, o) => [0, 1, 2].map(k => pl.r1[k] * X + pl.r2[k] * Y + pl.r3[k] * o + pl.t[k]);
 function planeImg(pl, X, Y, o) { const P = plane3(pl, X, Y, o), z = Math.max(1e-3, P[2]); return [pl.pcx + pl.f * P[0] / z, pl.pcy + pl.f * P[1] / z]; }
-const planePx = pl => { const P = plane3(pl, pl.wcm / 2, pl.hcm / 2, 0); return pl.f / Math.max(1e-3, P[2]); };
+const planePx = pl => { const P = plane3(pl, pl.ew / 2, pl.eh / 2, 0); return pl.f / Math.max(1e-3, P[2]); };
+const planeSize = pl => `${pl.est ? '≈ ' : ''}${cm(pl.ew)} × ${cm(pl.eh)} cm${pl.est === 'tudo' ? ' (estimado)' : pl.est ? ' (' + pl.est + ' estimada)' : ''}`;
 function orderQuad(pts) {   // cantos em qualquer ordem -> topo-esq, topo-dir, base-dir, base-esq
   const c = [pts.reduce((t, q) => t + q[0], 0) / 4, pts.reduce((t, q) => t + q[1], 0) / 4];
   const s = pts.slice().sort((a, b) => Math.atan2(a[1] - c[1], a[0] - c[0]) - Math.atan2(b[1] - c[1], b[0] - c[0]));
@@ -1032,8 +1053,8 @@ function rebuildCalib(p) {
   if (vf) c.pts = [[0, 0], [w, 0], [w, h], [0, h]].map(q => hApply(vf, q[0], q[1]));
   // câmera: sem parede lateral, foco estimado em 0,75 × a largura da foto; com ela, ponto de fuga e distância reais
   for (const pl of c.planes || []) if (!solvePlane(p, pl)) delete pl.H;
-  const fpl = (c.planes || []).filter(pl => pl.H && pl.fOk).map(pl => pl.f), fl = fpl.length ? fpl.reduce((t, v) => t + v, 0) / fpl.length : 0.75 * p.w;
-  let cx = p.w / 2, cy = fpl.length ? p.h / 2 : p.h * 0.45, Zb = fl / sx, Xs = null;
+  const fpl = p.f35 ? [] : (c.planes || []).filter(pl => pl.H && pl.fOk).map(pl => pl.f), fl = fpl.length ? fpl.reduce((t, v) => t + v, 0) / fpl.length : lensF(p);
+  let cx = p.w / 2, cy = p.h / 2, Zb = fl / sx, Xs = null;
   const sd = c.side;
   if (sd && sd.pts && sd.pts.length === 4 && sd.dcm > 0) {
     const [TC, BC, TF, BF] = sd.pts, vp = lineX(TC, TF, BC, BF);
@@ -2231,7 +2252,7 @@ function drawOverlay0() {
     for (const pl of c.planes || []) if (pl.H && showPl) {
       octx.setLineDash([6, 4]); octx.strokeStyle = 'rgba(167,139,250,.95)'; octx.lineWidth = 1.8; poly(pl.pts, true); octx.stroke(); octx.setLineDash([]);
       octx.fillStyle = 'rgba(167,139,250,.12)'; poly(pl.pts, true); octx.fill();
-      if (curTab === 'medida' || tool === 'place') { const q = P(mid(pl.pts[0], pl.pts[1])); tag(q[0], q[1] - 12, `${pl.name} · ${cm(pl.wcm)} × ${cm(pl.hcm)} cm`, '#7c5cd6'); }
+      if (curTab === 'medida' || tool === 'place') { const q = P(mid(pl.pts[0], pl.pts[1])); tag(q[0], q[1] - 12, `${pl.name} · ${planeSize(pl)}`, '#7c5cd6'); }
     }
     const pp = tool === 'measPlane' ? (sidePend || pending) : [];
     if (pp.length) {
@@ -2350,12 +2371,34 @@ ov.addEventListener('wheel', e => {
   window.addEventListener('mouseup', e => { if (e.button === 1) pan = null; }); }
 
 /* ---------------- fotos e arquivos editáveis ---------------- */
+/* Lente da câmera: o celular grava no arquivo a distância focal equivalente (EXIF, tag FocalLengthIn35mmFilm).
+   Com ela a perspectiva vem da câmera real. Sem ela (print, foto editada): lente principal de celular, 26 mm. */
+async function readF35(blob) {
+  try {
+    const b = new DataView(await blob.slice(0, 256 * 1024).arrayBuffer()); if (b.byteLength < 12 || b.getUint16(0) !== 0xFFD8) return null;
+    let o = 2;
+    while (o + 10 < b.byteLength) {
+      const mk = b.getUint16(o), len = b.getUint16(o + 2); if ((mk & 0xFF00) !== 0xFF00) break;
+      if (mk === 0xFFE1 && b.getUint32(o + 4) === 0x45786966) {
+        const t = o + 10, le = b.getUint16(t) === 0x4949, u16 = x => b.getUint16(x, le), u32 = x => b.getUint32(x, le);
+        const find = (off, tag) => { const n = u16(t + off); for (let i = 0; i < n; i++) { const e = t + off + 2 + i * 12; if (u16(e) === tag) return e; } return null; };
+        const ex = find(u32(t + 4), 0x8769); if (!ex) return null;
+        const e = find(u32(ex + 8), 0xA405); if (!e) return null;
+        const v = u16(e + 8); return v >= 8 && v <= 300 ? v : null;
+      }
+      if (mk === 0xFFDA) break; o += 2 + len;
+    }
+  } catch (e) {}
+  return null;
+}
+const lensF = p => (p.f35 || 26) * Math.hypot(p.w, p.h) / 43.27;   // foco em pixels (35 mm equivalente pela diagonal)
 function addPhoto(img, name, blob, id) {
   const small = document.createElement('canvas'), k = 256 / img.naturalWidth;
   small.width = 256; small.height = Math.max(1, Math.round(img.naturalHeight * k));
   small.getContext('2d', {willReadFrequently: true}).drawImage(img, 0, 0, small.width, small.height);
   const p = {name, img, blob, w: img.naturalWidth, h: img.naturalHeight, small, thumb: small.toDataURL('image/jpeg', 0.7), calib: null, items: [], undo: [], redo: [], checks: [], exported: false, id: id || newId()};
   if (!id && blob) idb.set('sess:b:' + p.id, blob);   // a foto fica guardada para a sessão voltar depois
+  if (blob) readF35(blob).then(v => { if (!v) return; p.f35 = v; if (p.calib && p.calib.wl) { rebuildCalib(p); if (p === cur) { render(); refreshUI(); } } });
   photos.push(p); return p;
 }
 async function openProject(file) {
@@ -2621,7 +2664,7 @@ function parseCm(s) {
   if (unit === 'm' || (!unit && v < 10 && num.includes('.'))) return +(v * 100).toFixed(1);
   return v;
 }
-function endAsk(ok) { if (!asking) return; const a = asking; asking = null; $('#ask').classList.add('hide'); const v = parseCm($('#askIn').value); a.cb(ok && v > 0 ? v : null); }
+function endAsk(ok) { if (!asking) return; const a = asking; asking = null; $('#ask').classList.add('hide'); const v = parseCm($('#askIn').value); a.cb(ok && v > 0 ? v : null, ok); }
 $('#askIn').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') endAsk(true); if (e.key === 'Escape') endAsk(false); });
 $('#askIn').addEventListener('blur', () => setTimeout(() => endAsk(true), 0));
 
@@ -2907,15 +2950,16 @@ ov.addEventListener('mousedown', e => {
   if (tool === 'measPlane') {
     pending.push(pt); if (pending.length < 4) { drawOverlay(); refreshUI(); return; }
     const pts = orderQuad(pending.slice(0, 4)); pending = []; sidePend = pts; drawOverlay();
-    askCm(mid(pts[0], pts[1]), '', 'Largura do retângulo:', wv => {
-      if (wv == null) { sidePend = null; tool = 'select'; render(); refreshUI(); return; }
-      askCm(mid(pts[1], pts[2]), '', 'Altura do retângulo:', hv => {
+    askCm(mid(pts[0], pts[1]), '', 'Largura (vazio = não sei):', (wv, ok1) => {
+      if (!ok1) { sidePend = null; tool = 'select'; render(); refreshUI(); return; }
+      askCm(mid(pts[1], pts[2]), '', 'Altura (vazio = não sei):', (hv, ok2) => {
         sidePend = null; tool = 'select';
-        if (hv == null) { render(); refreshUI(); return; }
+        if (!ok2) { render(); refreshUI(); return; }
         pushUndo(); const n = (cur.calib.planes || []).length, pl = {id: 'pl_' + newId(), name: `parede ${n + 2}`, pts, wcm: wv, hcm: hv};
         changeCalib(cur, c => { (c.planes = c.planes || []).push(pl); });
         if (!pl.H) { cur.calib.planes = cur.calib.planes.filter(x => x !== pl); rebuildCalib(cur); render(); refreshUI(); flash('Não deu para calcular: os 4 pontos precisam ser os cantos de um retângulo de verdade na parede.'); return; }
-        render(); refreshUI(); flash(`Parede em ângulo marcada${pl.fOk ? ' (lente da foto calculada)' : ''}. Na aba Elementos, coloque a tela clicando perto desse retângulo — ela entra na perspectiva dessa parede.`);
+        const how = !pl.est ? 'com as medidas informadas' : pl.est === 'tudo' ? 'sem medidas: proporção pela perspectiva e escala pela parede principal' : `a ${pl.est} saiu da perspectiva`;
+        render(); refreshUI(); flash(`Parede em ângulo marcada (${how}; lente ${cur.f35 ? 'da foto, ' + cur.f35 + ' mm' : 'padrão de celular, 26 mm'}). Na aba Elementos, coloque a tela clicando perto desse retângulo.`);
       });
     });
     return;
@@ -3225,7 +3269,8 @@ function refreshUI() {
     $('#bSideDel').classList.toggle('hide', !sd); }
   { const pls = (cb && cb.planes) || [], bp = $('#bPlane'); bp.disabled = !cb; bp.style.opacity = cb ? '' : '.45'; bp.classList.toggle('on', tool === 'measPlane');
     bp.textContent = tool === 'measPlane' ? `Canto ${(sidePend || pending).length + 1} de 4…` : pls.length ? '+ Outra' : 'Marcar';
-    $('#planeTxt').innerHTML = pls.length ? `<span style="color:#3ccf6e;font-weight:600">✓ ${pls.length}</span>` : '—'; renderPlanes(); }
+    $('#planeTxt').innerHTML = pls.length ? `<span style="color:#3ccf6e;font-weight:600">✓ ${pls.length}</span>` : '—'; renderPlanes();
+    $('#lensTxt').innerHTML = !cur ? '' : cur.f35 ? `Lente da foto: <b style="color:var(--text)">${cur.f35} mm</b> (lida do arquivo)` : 'Lente: padrão de celular, 26 mm (a foto não traz a informação)'; }
   { const raw = rawRatio(cur), off = Math.abs(raw - 1) > 0.04, show = off || !!(cur && cur.origBlob), mode = (cb && cb.scaleMode) || 'xy';
     $('#scaleBox').classList.toggle('hide', !show);
     $('#scaleSeg').classList.toggle('hide', !off); $('#scaleHelp').classList.toggle('hide', !off); $('#bFixPhoto').classList.add('hide'); $('#bOrigPhoto').classList.toggle('hide', !(cur && cur.origBlob));
@@ -3410,11 +3455,11 @@ function renderRefs() {
 }
 $('#bPlane').onclick = () => { if (!cur || !cur.calib) { flash('Marque antes a largura (e a altura) da parede principal.'); return; } endAsk(false); sel = null; sidePend = null; pending = []; setTool(tool === 'measPlane' ? 'select' : 'measPlane'); render(); };
 function renderPlanes() {
-  const box = $('#planeList'), pls = ((cur && cur.calib && cur.calib.planes) || []), sig = pls.map(q => q.id + q.name + q.wcm + q.hcm + !!q.H).join('|');
+  const box = $('#planeList'), pls = ((cur && cur.calib && cur.calib.planes) || []), sig = pls.map(q => q.id + q.name + q.wcm + q.hcm + Math.round(q.ew || 0) + Math.round(q.eh || 0) + !!q.H).join('|') + (cur && cur.f35);
   if (box.dataset.sig === sig) return; box.dataset.sig = sig; box.innerHTML = '';
   for (const pl of pls) {
     const n = cur.items.filter(i => i.wall === pl.id).length, row = document.createElement('div'); row.className = 'refrow';
-    row.innerHTML = `<input class="fld rname" maxlength="30"><span class="small" style="white-space:nowrap">${cm(pl.wcm)} × ${cm(pl.hcm)} cm${n ? ' · ' + n + ' tela' + (n > 1 ? 's' : '') : ''}</span><button class="lx" title="Remover parede">×</button>`;
+    row.innerHTML = `<input class="fld rname" maxlength="30"><span class="small" style="white-space:nowrap" title="${pl.est ? 'Medida estimada. Para refazer com a medida certa, remova e marque de novo.' : 'Medidas informadas'}">${pl.H ? planeSize(pl) : 'não fecha'}${n ? ' · ' + n + ' tela' + (n > 1 ? 's' : '') : ''}</span><button class="lx" title="Remover parede">×</button>`;
     const nm = row.querySelector('.rname'); nm.value = pl.name; nm.addEventListener('change', () => { pl.name = nm.value.trim() || 'parede'; scheduleSave(); render(); refreshUI(); });
     nm.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') nm.blur(); });
     row.querySelector('.lx').onclick = () => { pushUndo(); for (const it of cur.items) if (it.wall === pl.id) moveToWall(it, null); changeCalib(cur, c => { c.planes = c.planes.filter(x => x !== pl); }); scheduleSave(); render(); refreshUI(); };
