@@ -385,7 +385,7 @@ details.fold[open]{padding-bottom:10px}
         </div>
         <button class="btn" id="bAuto">Posição automática</button>
         <div id="tiltBox">
-          <button class="btn" id="bTurn" title="Os pontos da tela passam a girar e inclinar em vez de mudar o tamanho (tecla G)" style="margin-top:12px;width:100%">Girar / inclinar com os pontos</button>
+          <button class="btn" id="bTurn" title="Os pontos da tela passam a girar e inclinar em vez de mudar o tamanho (tecla P)" style="margin-top:12px;width:100%">Perspectiva: girar / inclinar com os pontos (P)</button>
           <div class="row sl" style="margin-top:10px">Giro <span><input type="range" id="sYaw" min="-75" max="75" step="0.5"> <b id="sYawVal"></b></span></div>
           <div class="row sl">Inclinação <span><input type="range" id="sTilt" min="-45" max="60" step="0.5"> <b id="sTiltVal"></b></span></div>
           <p class="small" style="margin:2px 0 0">Giro: para parede em ângulo (vira para um lado ou para o outro). Inclinação: + olha para baixo, − olha para cima. Duplo clique no controle volta a 0.</p>
@@ -1989,7 +1989,7 @@ function renderSoon() { fast = true; requestRender(); clearTimeout(fullTimer); f
 /* ---------------- guias sobre a foto (não saem no PNG) ---------------- */
 function ovOrigin() { const a = cv.getBoundingClientRect(), b = ov.getBoundingClientRect(); return [a.left - b.left, a.top - b.top]; }
 function measExtentX() { const xs = cur.calib.pts.map(q => q[0]), span = Math.max(...xs) - Math.min(...xs); return [Math.min(...xs) - span * 0.1, Math.max(...xs) + span * 0.1]; }
-let turnMode = false;   // botão Girar (tecla G): os pontos da tela giram e inclinam em vez de redimensionar
+let turnMode = false;   // botão Perspectiva (tecla P): os pontos da tela giram e inclinam em vez de redimensionar
 function screenResizeHandles(s) {
   const c = screenCorners(cur, s), M = (a, b) => mid(c[a], c[b]), k = kxy(cur), MIN_W = 10, MIN_H = 4;
   const done = () => { s.auto = false; s.custom = true; applyRef(cur, s); };   // alinhada à referência: a linha segura o topo (ou a base)
@@ -2994,7 +2994,7 @@ window.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && k === '0') { e.preventDefault(); setZoom(1); return; }
   if (k === 'v' && !e.ctrlKey && !e.metaKey) { setTool('select'); return; }
   if (k === 'r' && !e.ctrlKey && !e.metaKey) { rotateSel(e.shiftKey); return; }
-  if (k === 'g' && !e.ctrlKey && !e.metaKey) { setTurnMode(!turnMode); return; }
+  if (k === 'p' && !e.ctrlKey && !e.metaKey) { setTurnMode(!turnMode); return; }
   if (k === 'escape') { escapeAll(); return; }
   if (k === 'enter' && (tool === 'can' || tool === 'pipe')) { finishCan(); return; }
   if ((k === 'delete' || k === 'backspace') && sel) { e.preventDefault(); deleteSel(); return; }
@@ -3153,7 +3153,7 @@ function refreshUI() {
         if (so.refAlign && r) $('#baseInfo').textContent = `${so.refAlign === 'top' ? 'Topo' : 'Base'} na linha "${r.name}" (${cm(refHeight(cur, r) ?? 0)} cm) · base a ${cm(baseNow)} cm, topo a ${cm(baseNow + hPlane(cur, so))} cm.`; } }
     $('#tiltBox').classList.toggle('hide', m.kind !== 'tela');
     $('#sTilt').value = so.tilt || 0; $('#sTiltVal').textContent = cm(so.tilt || 0) + '°';
-    $('#sYaw').value = so.yaw || 0; $('#sYawVal').textContent = cm(so.yaw || 0) + '°'; $('#bTurn').classList.toggle('on', turnMode); $('#bTurn').textContent = turnMode ? 'Girando com os pontos (G para sair)' : 'Girar / inclinar com os pontos';
+    $('#sYaw').value = so.yaw || 0; $('#sYawVal').textContent = cm(so.yaw || 0) + '°'; $('#bTurn').classList.toggle('on', turnMode); $('#bTurn').textContent = turnMode ? 'Perspectiva ligada (P para sair)' : 'Perspectiva: girar / inclinar com os pontos (P)';
     $('#sShadow').value = so.shadow; $('#sShadowVal').textContent = Math.round(so.shadow * 100) + '%';
     $('#sDist').value = so.shadowDist ?? 1; $('#sDistVal').textContent = cm(so.shadowDist ?? 1);
     $('#sSoft').value = so.shadowSoft ?? 1; $('#sSoftVal').textContent = cm(so.shadowSoft ?? 1);
@@ -3361,7 +3361,7 @@ function bindSlider(id, key, fmt) {
 }
 bindSlider('#sTilt', 'tilt', v => cm(v) + '°'); bindSlider('#sYaw', 'yaw', v => cm(v) + '°');
 for (const id of ['#sTilt', '#sYaw']) $(id).addEventListener('dblclick', () => { const s = selScreen(); if (!s) return; pushUndo(); s[id === '#sTilt' ? 'tilt' : 'yaw'] = 0; render(); refreshUI(); });
-function setTurnMode(on) { turnMode = on; if (on && !(sel && sel.type === 'screen')) { const s = cur && screensOf(cur)[0]; if (s) sel = s; } render(); refreshUI(); flash(on ? 'Girar ligado: puxe o ponto da lateral para virar a tela (parede em ângulo) e o de cima/baixo para inclinar. G ou Esc para sair.' : 'Girar desligado: os pontos voltam a mudar o tamanho.'); }
+function setTurnMode(on) { turnMode = on; if (on && !(sel && sel.type === 'screen')) { const s = cur && screensOf(cur)[0]; if (s) sel = s; } render(); refreshUI(); flash(on ? 'Perspectiva ligada: puxe o ponto da lateral para virar a tela (parede em ângulo) e o de cima/baixo para inclinar. P ou Esc para sair.' : 'Perspectiva desligada: os pontos voltam a mudar o tamanho.'); }
 $('#bTurn').onclick = () => setTurnMode(!turnMode); bindSlider('#sShadow', 'shadow', v => Math.round(v * 100) + '%'); bindSlider('#sDist', 'shadowDist', cm); bindSlider('#sSoft', 'shadowSoft', cm);
 bindSlider('#sBright', 'bright'); bindSlider('#sGloss', 'gloss'); bindSlider('#sNoise', 'noise'); bindSlider('#sGlow', 'glow'); bindSlider('#sWall', 'wallRefl', v => Math.round(v * 100) + '%');
 $('#bWallAuto').onclick = () => { const s = selScreen(); if (!s) return; pushUndo(); s.wallRefl = null; render(); refreshUI(); };
