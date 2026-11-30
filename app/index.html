@@ -385,7 +385,10 @@ details.fold[open]{padding-bottom:10px}
         </div>
         <button class="btn" id="bAuto">Posição automática</button>
         <div id="tiltBox">
-          <div class="row sl" style="margin-top:12px">Inclinação <span><input type="range" id="sTilt" min="0" max="25" step="1"> <b id="sTiltVal"></b></span></div>
+          <button class="btn" id="bTurn" title="Os pontos da tela passam a girar e inclinar em vez de mudar o tamanho (tecla G)" style="margin-top:12px;width:100%">Girar / inclinar com os pontos</button>
+          <div class="row sl" style="margin-top:10px">Giro <span><input type="range" id="sYaw" min="-75" max="75" step="0.5"> <b id="sYawVal"></b></span></div>
+          <div class="row sl">Inclinação <span><input type="range" id="sTilt" min="-45" max="60" step="0.5"> <b id="sTiltVal"></b></span></div>
+          <p class="small" style="margin:2px 0 0">Giro: para parede em ângulo (vira para um lado ou para o outro). Inclinação: + olha para baixo, − olha para cima. Duplo clique no controle volta a 0.</p>
         </div>
         <details class="fold"><summary>Sombra</summary>
         <div class="dialrow">
@@ -1106,8 +1109,9 @@ function autoBright(p, c) {
 const VIEW_DIST_CM = 160;
 function screenCorners(p, s) {
   const hp = hPlane(p, s), c = [[s.x, s.y], [s.x + s.W, s.y], [s.x + s.W, s.y + hp], [s.x, s.y + hp]].map(q => toImg(p, q));
+  if (screenYaw(s) && p.calib && p.calib.cam && screen3D(s)) { const dv = screenDevice(p, s); if (dv) return dv.front; }   // girada (parede em ângulo)
   const th = (s.tilt || 0) * Math.PI / 180; if (!th) return c;
-  if (screenDepth(s) > 0 && p.calib && p.calib.cam) { const dv = screenDevice(p, s); if (dv) return dv.front; }   // inclinada com profundidade: contorno = frente 3D
+  if (screen3D(s) && p.calib && p.calib.cam) { const dv = screenDevice(p, s); if (dv) return dv.front; }   // 3D: contorno = frente do aparelho
   // inclinada para baixo: topo um pouco mais largo, altura encurtada
   const t = (s.H / 2 * Math.sin(th)) / VIEW_DIST_CM, [TL, TR, BR, BL] = c, tm = mid(TL, TR), bm = mid(BL, BR), k = Math.cos(th);
   const nb = [tm[0] + (bm[0] - tm[0]) * k, tm[1] + (bm[1] - tm[1]) * k];
@@ -1174,25 +1178,35 @@ const screenDepth = s => { const m = getModel(s.model); if (m.kind !== 'tela') r
 /* Aparelho em 3D. Reta: frente D cm à frente da parede. Inclinada: o aparelho gira preso pelo topo (suporte articulado),
    a base se afasta da parede H·sen(θ) e a altura vista encolhe para H·cos(θ); a frente fica D cm à frente do fundo,
    na direção em que a tela aponta (para baixo e para fora). Cada canto vira um ponto 3D projetado pela câmera da foto. */
+const screenYaw = s => clamp(s.yaw || 0, -75, 75);
+// precisa do desenho 3D? (profundidade, giro, ou inclinada para cima). Inclinada para baixo sem nada disso: desenho de sempre
+const screen3D = s => screenDepth(s) > 0 || Math.abs(screenYaw(s)) > 0.3 || (s.tilt || 0) < -0.3;
 function screenDevice(p, s) {
-  const D = screenDepth(s); if (!(D > 0) || !p.calib || !p.calib.cam) return null;
-  const th = (s.tilt || 0) * Math.PI / 180, sn = Math.sin(th), cs = Math.cos(th), hp = hPlane(p, s), w = wallOf(s);
-  const X = [s.x, s.x + s.W, s.x + s.W, s.x], Y = [s.y, s.y, s.y + hp * cs, s.y + hp * cs], O = [0, 0, hp * sn, hp * sn];
+  const D = screenDepth(s); if (!screen3D(s) || !p.calib || !p.calib.cam) return null;
+  // inclinação +: rosto para baixo (topo afastado da parede, base encostada); -: rosto para cima (base afastada)
+  // giro: vira em volta do eixo vertical que passa pelo centro, como numa parede em ângulo (+ = lado direito vem para a frente)
+  const th = (s.tilt || 0) * Math.PI / 180, sn = Math.sin(th), cs = Math.cos(th), ph = screenYaw(s) * Math.PI / 180, sp = Math.sin(ph), cp = Math.cos(ph);
+  const hp = hPlane(p, s), w = wallOf(s), xm = s.x + s.W / 2, ac = Math.abs(cs), as = Math.abs(sn);
+  const U = [-s.W / 2, s.W / 2, s.W / 2, -s.W / 2], V = [0, 0, 1, 1];
+  const Yp = V.map(v => s.y + v * hp * ac), Op = V.map(v => th >= 0 ? (1 - v) * hp * as : v * hp * as);
+  const nY = sn, nO0 = cs, nX = -nO0 * sp, nO = nO0 * cp;   // direção para onde a tela aponta
+  const P3 = (i, d) => { const u = U[i], o = Op[i]; return [xm + u * cp - o * sp + nX * d, Yp[i] + nY * d, u * sp + o * cp + nO * d]; };
   // posição na foto de um ponto afastado "o" cm da parede: a régua da foto dá o ponto na parede, a câmera dá o afastamento
   const at3 = (x, y, o) => { const q = [x, y], b = toImg(p, q); if (!o) return b; const a0 = proj(p, wall3(p, w, q, 0)), a1 = proj(p, wall3(p, w, q, o)); return [b[0] + a1[0] - a0[0], b[1] + a1[1] - a0[1]]; };
-  const back = X.map((x, i) => at3(x, Y[i], O[i])), front = X.map((x, i) => at3(x, Y[i] - D * sn, O[i] + D * cs));
-  const wallQ = X.map((x, i) => toImg(p, [x, Y[i]]));   // pegada do aparelho na parede (para a sombra)
+  const B3 = [0, 1, 2, 3].map(i => P3(i, 0)), F3 = [0, 1, 2, 3].map(i => P3(i, D));
+  const back = B3.map(P => at3(...P)), front = F3.map(P => at3(...P));
+  const wallQ = Math.abs(ph) > 0.005 ? back : B3.map(P => toImg(p, [P[0], P[1]]));   // onde a sombra cai (girada: na própria parede em ângulo)
   const disp = front.map((q, i) => [q[0] - back[i][0], q[1] - back[i][1]]);
   const cx = back.reduce((t, q) => t + q[0], 0) / 4, cy = back.reduce((t, q) => t + q[1], 0) / 4, faces = [], rc = cornerRadius(getModel(s.model)) * s.W;
   for (let i = 0; i < 4; i++) {
     const j = (i + 1) % 4, m = mid(back[i], back[j]), n = [m[0] - cx, m[1] - cy], dv = [(disp[i][0] + disp[j][0]) / 2, (disp[i][1] + disp[j][1]) / 2];
-    if (dv[0] * n[0] + dv[1] * n[1] < 0 && Math.hypot(...dv) > 0.15) {   // 0 topo, 1 direita, 2 base, 3 esquerda
+    if (D > 0 && dv[0] * n[0] + dv[1] * n[1] < 0 && Math.hypot(...dv) > 0.15) {   // 0 topo, 1 direita, 2 base, 3 esquerda
       // cantos arredondados: a lateral termina antes da quina (senão aparece uma ponta reta atrás da curva)
       const t = clamp(rc * 0.6 / (i % 2 ? hp : s.W), 0, 0.45), L = (a2, b2, k) => [a2[0] + (b2[0] - a2[0]) * k, a2[1] + (b2[1] - a2[1]) * k];
       faces.push({q: [L(back[i], back[j], t), L(back[i], back[j], 1 - t), L(front[i], front[j], 1 - t), L(front[i], front[j], t)], side: i});
     }
   }
-  return {back, front, faces, D, rc, wallQ, out: hp * sn};
+  return {back, front, faces, D, rc, wallQ, out: Math.abs(ph) > 0.005 ? 0 : hp * as};
 }
 // raio do canto arredondado da arte (fração da largura): onde a primeira linha opaca começa na borda
 function cornerRadius(m) {
@@ -1234,12 +1248,12 @@ function drawScreen(g, p, s, quick) {
   if (quick) { g.beginPath(); c.forEach((q, i) => i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])); g.closePath(); g.fillStyle = 'rgba(20,20,22,.85)'; g.fill(); g.strokeStyle = '#f7931e'; g.lineWidth = Math.max(1, p.w * 0.002); g.stroke(); return; }
   const hpx = Math.max(dist(c[0], c[3]), dist(c[1], c[2])), wpx = Math.max(dist(c[0], c[1]), dist(c[3], c[2]));
   const sinT = Math.sin((s.tilt || 0) * Math.PI / 180), isTela = getModel(s.model).kind === 'tela', dev = isTela ? screenDevice(p, s) : null;
-  if (s.shadow > 0 && dev) {
+  if (s.shadow > 0 && dev && dev.D > 0) {
     // aparelho na parede: sombra curta e macia (do tamanho da profundidade) + contato escuro junto da parede
     const kpx = wpx / Math.max(1, s.W), dd = s.shadowDist ?? 1, soft = s.shadowSoft ?? 1;
     // inclinada: a base fica longe da parede, então a sombra vai mais longe e fica mais difusa embaixo
     wallShadow(g, p, dev.wallQ, ((dev.D * 0.6 + dev.out * 0.5) * kpx + 1) * dd, Math.max(1.2, (dev.D * 0.55 + dev.out * 0.3) * kpx) * (0.5 + 0.5 * soft), s.shadow * (dev.out > 1 ? 0.8 : 0.85));
-  } else if (s.shadow > 0) {
+  } else if (s.shadow > 0 && !(dev && dev.D > 0)) {
     // sombra em camadas: escura e definida perto do elemento, mais clara e difusa ao se afastar
     const [dx, dy] = shadowDir(p), dd = s.shadowDist ?? 1, soft = s.shadowSoft ?? 1, dens = s.shadow;
     const cx = (c[0][0] + c[1][0] + c[2][0] + c[3][0]) / 4, cy = (c[0][1] + c[1][1] + c[2][1] + c[3][1]) / 4;
@@ -1256,10 +1270,10 @@ function drawScreen(g, p, s, quick) {
     quad(hpx * 0.006, 1.004); g.fill(); g.restore();
   }
   if (isTela) drawScreenAmbient(g, p, s, c, hpx);
-  if (dev) { drawDeviceSides(g, p, s, dev, s.bright == null ? autoBright(p, c) : s.bright); c = dev.front; }
+  if (dev) { if (dev.D > 0) drawDeviceSides(g, p, s, dev, s.bright == null ? autoBright(p, c) : s.bright); c = dev.front; }
   const H = homography([[0, 0], [1, 0], [1, 1], [0, 1]], c); if (!H) return;
   const Hi = hInv(H); if (!Hi) return;
-  const rfK = dev ? 0.07 : 0.24, glK = dev ? 6 : 16;   // tela reta: vidro antirreflexo, preto fica preto e as cores firmes
+  const rfK = dev && dev.D > 0 ? 0.07 : 0.24, glK = dev && dev.D > 0 ? 6 : 16;   // tela reta: vidro antirreflexo, preto fica preto e as cores firmes
   const env = envPixels(p), eks = env.w / p.w, ecx = (c[0][0] + c[1][0] + c[2][0] + c[3][0]) / 4, ecy = (c[0][1] + c[1][1] + c[2][1] + c[3][1]) / 4, rf = [0, 0, 0];
   const xs = c.map(q => q[0]), ys = c.map(q => q[1]);
   const x0 = Math.max(0, Math.floor(Math.min(...xs)) - 1), x1 = Math.min(p.w, Math.ceil(Math.max(...xs)) + 1);
@@ -1291,7 +1305,7 @@ function drawScreen(g, p, s, quick) {
       const al = ((td[k00 + 3] * (1 - ax) + td[k10 + 3] * ax) * (1 - ay) + (td[k01 + 3] * (1 - ax) + td[k11 + 3] * ax) * ay) / 255;
       for (let ch = 0; ch < 3; ch++) {
         const val = (td[k00 + ch] * (1 - ax) + td[k10 + ch] * ax) * (1 - ay) + (td[k01 + ch] * (1 - ax) + td[k11 + ch] * ax) * ay;
-        const o = (val * br + (rf[ch] + glT) * (dev ? 1 - val / 320 : 1)) * al + d[kb + ch] * (1 - al);
+        const o = (val * br + (rf[ch] + glT) * (dev && dev.D > 0 ? 1 - val / 320 : 1)) * al + d[kb + ch] * (1 - al);
         if (ch === 0) r += o; else if (ch === 1) gg += o; else b += o;
       }
     }
@@ -1300,7 +1314,7 @@ function drawScreen(g, p, s, quick) {
     d[kb] = d[kb] * (1 - a) + r / 4 + nz; d[kb + 1] = d[kb + 1] * (1 - a) + gg / 4 + nz; d[kb + 2] = d[kb + 2] * (1 - a) + b / 4 + nz;
   }
   g.putImageData(img, x0, y0);
-  if (dev) {
+  if (dev && dev.D > 0) {
     const lw = Math.max(0.7, wpx / Math.max(1, s.W) * 0.18), seg = (a2, b2, st) => { g.strokeStyle = st; g.beginPath(); g.moveTo(a2[0], a2[1]); g.lineTo(b2[0], b2[1]); g.stroke(); };
     g.save(); g.lineWidth = lw; g.lineCap = 'round';
     const tw2 = clamp(dev.rc / Math.max(1, s.W), 0, 0.45), th2 = clamp(dev.rc / Math.max(1, hPlane(p, s)), 0, 0.45), L = (a2, b2, k) => [a2[0] + (b2[0] - a2[0]) * k, a2[1] + (b2[1] - a2[1]) * k];
@@ -1975,6 +1989,7 @@ function renderSoon() { fast = true; requestRender(); clearTimeout(fullTimer); f
 /* ---------------- guias sobre a foto (não saem no PNG) ---------------- */
 function ovOrigin() { const a = cv.getBoundingClientRect(), b = ov.getBoundingClientRect(); return [a.left - b.left, a.top - b.top]; }
 function measExtentX() { const xs = cur.calib.pts.map(q => q[0]), span = Math.max(...xs) - Math.min(...xs); return [Math.min(...xs) - span * 0.1, Math.max(...xs) + span * 0.1]; }
+let turnMode = false;   // botão Girar (tecla G): os pontos da tela giram e inclinam em vez de redimensionar
 function screenResizeHandles(s) {
   const c = screenCorners(cur, s), M = (a, b) => mid(c[a], c[b]), k = kxy(cur), MIN_W = 10, MIN_H = 4;
   const done = () => { s.auto = false; s.custom = true; applyRef(cur, s); };   // alinhada à referência: a linha segura o topo (ou a base)
@@ -1996,6 +2011,21 @@ function screenResizeHandles(s) {
     if (!free()) { const cx = s.x + s.W / 2, nw = nh / realRatio; s.W = +nw.toFixed(1); s.x = +(cx - nw / 2).toFixed(1); }
     if (!bottom) s.y = +(y1 - nh * k).toFixed(1); s.H = +nh.toFixed(1); done();
   };
+  if (turnMode && s.type === 'screen') {
+    // a borda puxada vai para onde o mouse está: procura o giro (ou a inclinação) que leva aquela borda até ali,
+    // preferindo o mais perto do atual (assim a tela vira suave, sem pular para o outro lado)
+    const fit = (key, lim, edge, axis) => v => {
+      const a0 = s[key] || 0; let best = a0, bc = 1e18;
+      for (let a = -lim; a <= lim; a += 0.5) {
+        s[key] = a; const cc = screenCorners(cur, s), e = mid(cc[edge[0]], cc[edge[1]]);
+        const cost = Math.abs(e[axis] - v[axis]) + 0.35 * Math.abs(a - a0) * (cur.w / 1000);
+        if (cost < bc) { bc = cost; best = a; }
+      }
+      s[key] = +best.toFixed(1); s.auto = false; applyRef(cur, s);
+    };
+    return [{pt: M(1, 2), set: fit('yaw', 75, [1, 2], 0), turn: 'x'}, {pt: M(3, 0), set: fit('yaw', 75, [3, 0], 0), turn: 'x'},
+      {pt: M(0, 1), set: fit('tilt', 60, [0, 1], 1), turn: 'y'}, {pt: M(3, 2), set: fit('tilt', 60, [3, 2], 1), turn: 'y'}];
+  }
   return [{pt: c[0], set: corner(0, 0)}, {pt: c[1], set: corner(1, 0)}, {pt: c[2], set: corner(1, 1)}, {pt: c[3], set: corner(0, 1)},
     {pt: M(1, 2), set: edgeX(true)}, {pt: M(3, 0), set: edgeX(false)}, {pt: M(0, 1), set: edgeY(false)}, {pt: M(3, 2), set: edgeY(true)}];
 }
@@ -2166,6 +2196,13 @@ function drawOverlay0() {
   for (const h of getHandles()) {
     const s = P(h.pt);
     if (h.kind) { octx.fillStyle = '#fff'; octx.strokeStyle = h.kind === 'w' ? '#2f80ff' : '#ef3b3b'; octx.lineWidth = 3; octx.beginPath(); octx.arc(s[0], s[1], 5.5, 0, 7); octx.fill(); octx.stroke(); continue; }
+    if (h.turn) {
+      octx.fillStyle = '#f7931e'; octx.strokeStyle = '#000'; octx.lineWidth = 1.2; octx.beginPath(); octx.arc(s[0], s[1], 7, 0, 7); octx.fill(); octx.stroke();
+      octx.strokeStyle = '#fff'; octx.lineWidth = 1.6; octx.beginPath();
+      if (h.turn === 'x') { octx.moveTo(s[0] - 3.5, s[1]); octx.lineTo(s[0] + 3.5, s[1]); octx.moveTo(s[0] - 1.5, s[1] - 2); octx.lineTo(s[0] - 3.5, s[1]); octx.lineTo(s[0] - 1.5, s[1] + 2); octx.moveTo(s[0] + 1.5, s[1] - 2); octx.lineTo(s[0] + 3.5, s[1]); octx.lineTo(s[0] + 1.5, s[1] + 2); }
+      else { octx.moveTo(s[0], s[1] - 3.5); octx.lineTo(s[0], s[1] + 3.5); octx.moveTo(s[0] - 2, s[1] - 1.5); octx.lineTo(s[0], s[1] - 3.5); octx.lineTo(s[0] + 2, s[1] - 1.5); octx.moveTo(s[0] - 2, s[1] + 1.5); octx.lineTo(s[0], s[1] + 3.5); octx.lineTo(s[0] + 2, s[1] + 1.5); }
+      octx.stroke(); continue;
+    }
     octx.fillStyle = '#ffd23f'; octx.strokeStyle = '#000'; octx.lineWidth = 1; octx.beginPath(); octx.rect(s[0] - 4.5, s[1] - 4.5, 9, 9); octx.fill(); octx.stroke();
   }
   // lupa nos cliques de precisão
@@ -2938,7 +2975,7 @@ function duplicateSel() {
 $('#bDel').onclick = deleteSel; $('#bDup').onclick = duplicateSel;
 
 // Esc: cancela qualquer ação em andamento, tira a seleção e volta para a ferramenta Selecionar
-function escapeAll() { endAsk(false); pending = []; pendLine = null; drag = null; sel = null; canupTarget = null; tool = 'select'; fast = false; render(); refreshUI(); }
+function escapeAll() { turnMode = false; endAsk(false); pending = []; pendLine = null; drag = null; sel = null; canupTarget = null; tool = 'select'; fast = false; render(); refreshUI(); }
 window.addEventListener('keydown', e => {
   window.__shift = e.shiftKey;
   if (e.key === 'Shift' && cur) drawOverlay();
@@ -2957,6 +2994,7 @@ window.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && k === '0') { e.preventDefault(); setZoom(1); return; }
   if (k === 'v' && !e.ctrlKey && !e.metaKey) { setTool('select'); return; }
   if (k === 'r' && !e.ctrlKey && !e.metaKey) { rotateSel(e.shiftKey); return; }
+  if (k === 'g' && !e.ctrlKey && !e.metaKey) { setTurnMode(!turnMode); return; }
   if (k === 'escape') { escapeAll(); return; }
   if (k === 'enter' && (tool === 'can' || tool === 'pipe')) { finishCan(); return; }
   if ((k === 'delete' || k === 'backspace') && sel) { e.preventDefault(); deleteSel(); return; }
@@ -3114,7 +3152,8 @@ function refreshUI() {
         sel2.value = r ? r.id : rs[0].id; $$('#refSeg button').forEach(b => b.classList.toggle('on', (so.refAlign || '') === b.dataset.ra));
         if (so.refAlign && r) $('#baseInfo').textContent = `${so.refAlign === 'top' ? 'Topo' : 'Base'} na linha "${r.name}" (${cm(refHeight(cur, r) ?? 0)} cm) · base a ${cm(baseNow)} cm, topo a ${cm(baseNow + hPlane(cur, so))} cm.`; } }
     $('#tiltBox').classList.toggle('hide', m.kind !== 'tela');
-    $('#sTilt').value = so.tilt || 0; $('#sTiltVal').textContent = (so.tilt || 0) + '°';
+    $('#sTilt').value = so.tilt || 0; $('#sTiltVal').textContent = cm(so.tilt || 0) + '°';
+    $('#sYaw').value = so.yaw || 0; $('#sYawVal').textContent = cm(so.yaw || 0) + '°'; $('#bTurn').classList.toggle('on', turnMode); $('#bTurn').textContent = turnMode ? 'Girando com os pontos (G para sair)' : 'Girar / inclinar com os pontos';
     $('#sShadow').value = so.shadow; $('#sShadowVal').textContent = Math.round(so.shadow * 100) + '%';
     $('#sDist').value = so.shadowDist ?? 1; $('#sDistVal').textContent = cm(so.shadowDist ?? 1);
     $('#sSoft').value = so.shadowSoft ?? 1; $('#sSoftVal').textContent = cm(so.shadowSoft ?? 1);
@@ -3320,7 +3359,10 @@ function bindSlider(id, key, fmt) {
     clearTimeout(sliderTimer[id]); sliderTimer[id] = setTimeout(render, 30);
   });
 }
-bindSlider('#sTilt', 'tilt', v => v + '°'); bindSlider('#sShadow', 'shadow', v => Math.round(v * 100) + '%'); bindSlider('#sDist', 'shadowDist', cm); bindSlider('#sSoft', 'shadowSoft', cm);
+bindSlider('#sTilt', 'tilt', v => cm(v) + '°'); bindSlider('#sYaw', 'yaw', v => cm(v) + '°');
+for (const id of ['#sTilt', '#sYaw']) $(id).addEventListener('dblclick', () => { const s = selScreen(); if (!s) return; pushUndo(); s[id === '#sTilt' ? 'tilt' : 'yaw'] = 0; render(); refreshUI(); });
+function setTurnMode(on) { turnMode = on; if (on && !(sel && sel.type === 'screen')) { const s = cur && screensOf(cur)[0]; if (s) sel = s; } render(); refreshUI(); flash(on ? 'Girar ligado: puxe o ponto da lateral para virar a tela (parede em ângulo) e o de cima/baixo para inclinar. G ou Esc para sair.' : 'Girar desligado: os pontos voltam a mudar o tamanho.'); }
+$('#bTurn').onclick = () => setTurnMode(!turnMode); bindSlider('#sShadow', 'shadow', v => Math.round(v * 100) + '%'); bindSlider('#sDist', 'shadowDist', cm); bindSlider('#sSoft', 'shadowSoft', cm);
 bindSlider('#sBright', 'bright'); bindSlider('#sGloss', 'gloss'); bindSlider('#sNoise', 'noise'); bindSlider('#sGlow', 'glow'); bindSlider('#sWall', 'wallRefl', v => Math.round(v * 100) + '%');
 $('#bWallAuto').onclick = () => { const s = selScreen(); if (!s) return; pushUndo(); s.wallRefl = null; render(); refreshUI(); };
 $('#sAuto').onchange = () => { const s = selScreen(); if (!s) return; pushUndo(); s.bright = $('#sAuto').checked ? null : +$('#sBright').value; render(); refreshUI(); };
