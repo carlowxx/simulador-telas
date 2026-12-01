@@ -756,14 +756,14 @@ function placeholderArt(m) {
   return c;
 }
 async function loadModelArt(m) {
-  m._fit = {}; delete m._shell; delete m._cols; delete m._rad;
+  m._fit = {}; m._fitOK = {}; delete m._shell; delete m._cols; delete m._rad;
   try { m._art = m.blob ? prepArt(await loadImg(URL.createObjectURL(m.blob))) : placeholderArt(m); }
   catch (e) { m._art = placeholderArt(m); }
   const t = document.createElement('canvas'); t.width = 220; t.height = Math.max(1, Math.round(220 * m._art.height / m._art.width));
   t.getContext('2d').drawImage(m._art, 0, 0, t.width, t.height); m._thumb = t.toDataURL();
 }
 const modelH = m => m.H || +(m.W / (m._art.width / m._art.height)).toFixed(1);
-const saveModels = () => idb.set('models', models.map(({_art, _fit, _thumb, _shell, _cols, _rad, ...r}) => r));
+const saveModels = () => idb.set('models', models.map(({_art, _fit, _fitOK, _thumb, _shell, _cols, _rad, ...r}) => r));
 async function initModels() {
   models = await idb.get('models');
   if (!Array.isArray(models) || !models.length) {
@@ -865,7 +865,7 @@ function carve(a, ratio) {
 /* Arte com formato diferente da tela (ex.: arte 2,54:1 numa tela 84 × 38 = 2,21:1): em vez de esticar tudo (o logo
    deforma) ou costurar (o logo quebra), estica só FAIXAS LISAS INTEIRAS (linhas, ou colunas, sem nenhum detalhe: o verde
    acima e abaixo do logo, os vãos entre os textos). Logo, textos e moldura ficam exatamente com a forma original. */
-function stretchFlat(a, ratio) {
+function stretchFlat(a, ratio, allowMiolo = true) {
   const k = Math.min(1, 1800 / Math.max(a.width, a.height)), w = Math.max(8, Math.round(a.width * k)), h = Math.max(8, Math.round(a.height * k)), vert = ratio < w / h;
   const add = vert ? Math.round(w / ratio) - h : Math.round(h * ratio) - w; if (add <= 0) return a;
   const src = document.createElement('canvas'); src.width = w; src.height = h; const sg = src.getContext('2d', {willReadFrequently: true}); sg.imageSmoothingQuality = 'high'; sg.drawImage(a, 0, 0, w, h);
@@ -884,7 +884,7 @@ function stretchFlat(a, ratio) {
     while (Math.abs(i - i0) < N * 0.15) { const [m, sd] = stat(i); if (sd > 8 || Math.abs(m - fm) > 12) break; i += dir; } return i - dir; };
   const fL = run(0, 1), fR = run(N - 1, -1);
   const guard = Math.max(2, Math.round(N * 0.015)), lo = Math.max(top, fL) + guard, hi = Math.min(bot, fR) - guard;
-  if (hi - lo < N * 0.3) return a;
+  if (hi - lo < N * 0.3) return allowMiolo ? a : null;
   // energia de cada faixa (detalhe ao longo dela) com uma margem de segurança em volta de qualquer detalhe
   const E = new Float32Array(N).fill(1e9);
   // conta os pontos com borda forte: uma faixa só é "lisa" se nenhum ponto dela cruza logo, texto ou moldura
@@ -897,27 +897,21 @@ function stretchFlat(a, ratio) {
   const R = Math.max(2, Math.round(N * 0.012)), E2 = new Float32Array(N);
   for (let i = 0; i < N; i++) { let mx = 0; for (let t = Math.max(0, i - R); t <= Math.min(N - 1, i + R); t++) mx = Math.max(mx, E[t]); E2[i] = mx; }
   const cand = []; for (let i = lo; i <= hi; i++) if (E2[i] < 1e8) cand.push(i);
-  if (!cand.length) return a;
+  if (!cand.length) return allowMiolo ? a : null;
   const tol = Math.max(1, Math.round(M * 0.002));   // tolera 1 ou 2 pontos de ruído
   let pick = cand.filter(i => E2[i] <= tol);
   const out = document.createElement('canvas'); out.width = vert ? w : w + add; out.height = vert ? h + add : h; const og = out.getContext('2d'); og.imageSmoothingEnabled = true; og.imageSmoothingQuality = 'high';
   const extra = new Float32Array(N);
   if (pick.length >= 6) for (const i of pick) extra[i] = add / pick.length;
   else {
-    // arte sem faixa lisa (ex.: foto ocupando a tela toda). Se a moldura é lisa dos dois lados, a diferença vai para ela,
-    // metade de cada lado: o aparelho fica com a medida real, o conteúdo não deforma e as bordas continuam simétricas
-    // raio do canto (a borda só fica opaca abaixo da curva): faixas dentro da curva não esticam, o canto continua redondo
-    let rcp = 0; while (rcp < M * 0.2 && at(1, rcp) > 250) rcp++; rcp += 2;
-    const ja = Math.max(rcp, Math.round(M * 0.02)), jb = M - ja, flat = i => { let s = 0, s2 = 0; for (let j = ja; j < jb; j++) { const v = at(i, j); if (v > 250) return 99; s += v; s2 += v * v; } const m = s / (jb - ja); return Math.sqrt(Math.max(0, s2 / (jb - ja) - m * m)); };
-    const fa = [], fb = []; for (let i = rcp; i < fL - 1; i++) if (flat(i) < 6) fa.push(i); for (let i = fR + 2; i < N - rcp; i++) if (flat(i) < 6) fb.push(i);
-    if (fa.length >= 2 && fb.length >= 2) { for (const i of fa) extra[i] = add / 2 / fa.length; for (const i of fb) extra[i] = add / 2 / fb.length; }
-    else {
-    // sem moldura lisa: a moldura fica exatamente igual e só o miolo se ajusta, por igual
+    // arte sem faixa lisa (ex.: foto ocupando a tela toda): não dá para ajustar sem mexer na imagem.
+    // Tela do modelo: a tela segue o formato da imagem (fitDims). Só quando a pessoa estica de propósito (Shift),
+    // o miolo se ajusta por igual — a moldura nunca muda.
+    if (!allowMiolo) return null;
     const n = hi - lo + 1;
     if (vert) { og.drawImage(src, 0, 0, w, lo, 0, 0, w, lo); og.drawImage(src, 0, lo, w, n, 0, lo, w, n + add); og.drawImage(src, 0, hi + 1, w, h - hi - 1, 0, hi + 1 + add, w, h - hi - 1); }
     else { og.drawImage(src, 0, 0, lo, h, 0, 0, lo, h); og.drawImage(src, lo, 0, n, h, lo, 0, n + add, h); og.drawImage(src, hi + 1, 0, w - hi - 1, h, hi + 1 + add, 0, w - hi - 1, h); }
     return out;
-    }
   }
   let pos = 0;
   for (let i = 0; i < N; i++) {
@@ -930,11 +924,29 @@ function artFor(s) {
   const m = getModel(s.model), a = m._art, ar = a.width / a.height, r = s.W / s.H;
   if (m.kind !== 'tela' || Math.abs(r - ar) / ar < 0.012) return a;
   const key = 'f' + r.toFixed(3);
-  if (!m._fit[key]) { m._fit = {}; m._fit[key] = stretchFlat(a, r); }
+  if (!m._fit[key]) { m._fit = {}; m._fit[key] = stretchFlat(a, r, true); }
   return m._fit[key];
 }
+/* Tamanho da tela de um modelo. Medidas com o mesmo formato da imagem: as medidas. Formato diferente: se a imagem tem
+   faixas lisas (fundo), elas crescem e o resto fica igual; se não tem, a tela segue a imagem como ela é (nada de borda
+   maior ou conteúdo esticado), encaixada dentro das medidas: a maior medida que cabe com o formato da imagem. */
+function fitDims(m) {
+  const W = m.W, H = modelH(m), a = m._art; if (m.kind !== 'tela' || !a) return [W, H];
+  const ar = a.width / a.height, r = W / H; if (Math.abs(r - ar) / ar < 0.012) return [W, H];
+  const key = 'k' + r.toFixed(3); m._fitOK = m._fitOK || {};
+  if (m._fitOK[key] == null) m._fitOK[key] = !!stretchFlat(a, r, false);
+  if (m._fitOK[key]) return [W, H];
+  return r > ar ? [+(H * ar).toFixed(1), H] : [W, +(W / ar).toFixed(1)];
+}
+// telas já colocadas (não esticadas à mão) seguem a regra acima, mantendo o centro no lugar
+function syncDims(p, s) {
+  if (s.type !== 'screen' || s.custom) return; const m = getModel(s.model); if (!m || !m._art) return;
+  const [w, h] = fitDims(m); if (Math.abs(w - s.W) < 0.05 && Math.abs(h - s.H) < 0.05) return;
+  const cx = s.x + s.W / 2, cy = s.y + hPlane(p, s) / 2; s.W = w; s.H = h; s.x = +(cx - w / 2).toFixed(1); s.y = +(cy - hPlane(p, s) / 2).toFixed(1);
+}
 function newObj(m) {
-  return {type: 'screen', id: newId(), model: m.id, W: m.W, H: modelH(m), base: m.base ?? null, tilt: m.tilt || 0, x: 0, y: 0,
+  const [fw, fh] = fitDims(m);
+  return {type: 'screen', id: newId(), model: m.id, W: fw, H: fh, base: m.base ?? null, tilt: m.tilt || 0, x: 0, y: 0,
     bright: null, glow: 0.5, wallRefl: null, gloss: m.kind === 'tela' ? 0.35 : 0, noise: 3, shadow: 0.7, shadowDist: 1, shadowSoft: 1, auto: true};
 }
 
@@ -1049,8 +1061,7 @@ function rebuildCalib(p) {
   c.pts = [A, [A[0] + sx * w, A[1]], [A[0] + sx * w, A[1] + sy * h], [A[0], A[1] + sy * h]];
   c.w = w; c.h = h;
   // linhas de referência com altura (ex.: porta a 210) entram na régua: a vertical passa a ter perspectiva e bate com todas
-  const vf = vertFit(p, c, A, sx, sy); c.vfit = !!vf;
-  if (vf) c.pts = [[0, 0], [w, 0], [w, h], [0, h]].map(q => hApply(vf, q[0], q[1]));
+  const vf = vertFit(p, c, A, sx, sy); c.vfit = !!vf; if (vf) c.vwarp = vf; else delete c.vwarp;
   // câmera: sem parede lateral, foco estimado em 0,75 × a largura da foto; com ela, ponto de fuga e distância reais
   for (const pl of c.planes || []) if (!solvePlane(p, pl)) delete pl.H;
   const fpl = p.f35 ? [] : (c.planes || []).filter(pl => pl.H && pl.fOk).map(pl => pl.f), fl = fpl.length ? fpl.reduce((t, v) => t + v, 0) / fpl.length : lensF(p);
@@ -1088,22 +1099,22 @@ function vertFit(p, c, A, sx, sy) {
   const hMax = Math.max(c.hcm, ...rs.map(r => r.cm)) * 1.15 + 20; let dmin = 9, dmax = 0;
   for (let h = -20; h <= hMax; h += 5) { const den = ga * h + 1; if (!(den > 0.25) || (al - be * ga) / (den * den) >= 0) return null; dmin = Math.min(dmin, den); dmax = Math.max(dmax, den); }
   if (dmax / dmin > 3) return null;
-  // plano: Y = Yf − h (Yf = posição do piso na régua linear, para nada mudar de lugar sem necessidade)
-  const Yf = (yb - A[1]) / sy, Dn = 1 + ga * Yf; if (!(Math.abs(Dn) > 1e-6)) return null;
-  const a2 = -al / Dn, b2 = (be + al * Yf) / Dn, c2 = -ga / Dn;
-  // a linha azul (largura) continua exata na altura em que foi marcada; as verticais convergem para o centro da foto
-  const Yw = (A[1] - b2) / (a2 - A[1] * c2), ww = 1 + c2 * Yw, cxv = p.w / 2; if (!(ww > 0.3)) return null;
-  return [sx * ww, cxv * c2, A[0] * ww - cxv * c2 * Yw, 0, a2, b2, 0, c2, 1];
+  // só na vertical: a horizontal continua a da linha azul e as verticais continuam retas (a tela não vira trapézio).
+  // Y = Yf − h (Yf = posição do piso na régua linear, para nada mudar de lugar sem necessidade)
+  return {al, be, ga, Yf: (yb - A[1]) / sy, sy, Ay: A[1]};
 }
+// régua vertical corrigida: altura em cm <-> y na foto pela curva; a horizontal não muda
+function vwarpY(c, y) { const v = c && c.vwarp; if (!v) return y; const h = v.Yf - (y - v.Ay) / v.sy; return (v.al * h + v.be) / (v.ga * h + 1); }
+function vunwarpY(c, y) { const v = c && c.vwarp; if (!v) return y; const h = (y - v.be) / (v.al - v.ga * y); return v.Ay + v.sy * (v.Yf - h); }
 function getCalib(p) {
   const c = p && p.calib; if (!c) return null;
   if (WALL === 'side' && c.sideH) return {H: c.sideH, Hi: c.sideHi};   // item na parede lateral: perspectiva dela
   if (isPlaneW(WALL)) { const pl = planeOf(p, WALL); if (pl) return {H: pl.H, Hi: pl.Hi}; }   // parede em ângulo
   const H = homography([[0, 0], [c.w, 0], [c.w, c.h], [0, c.h]], c.pts); if (!H) return null;
-  return {H, Hi: hInv(H)};
+  return {H, Hi: hInv(H), cw: c.vwarp ? c : null};
 }
-const toImg = (p, q) => hApply(getCalib(p).H, q[0], q[1]);
-const toPlane = (p, q) => hApply(getCalib(p).Hi, q[0], q[1]);
+const toImg = (p, q) => { const g = getCalib(p), r = hApply(g.H, q[0], q[1]); if (g.cw) r[1] = vwarpY(g.cw, r[1]); return r; };
+const toPlane = (p, q) => { const g = getCalib(p); return hApply(g.Hi, q[0], g.cw ? vunwarpY(g.cw, q[1]) : q[1]); };
 function kxy() { return 1; }   // o plano já está em cm reais nas duas direções
 const pxPerCm = p => (isPlaneW(WALL) && planeOf(p, WALL)) ? planePx(planeOf(p, WALL)) : (WALL === 'side' && p.calib.cam && p.calib.cam.Xs != null) ? p.calib.cam.fy / Math.max(1, p.calib.cam.Zb - WALL_U) : (p.calib.pts[1][0] - p.calib.pts[0][0]) / p.calib.w;
 const hPlane = (p, s) => s.H * kxy(p);
@@ -1145,10 +1156,10 @@ function changeCalib0(p, fn) {
   if (oldH) for (const it of p.items) {
     if (it.wall === 'side' || isPlaneW(it.wall)) continue;   // itens da parede lateral / em ângulo ficam em cm dela
     if (it.type === 'screen' || it.type === 'box') {
-      const ci = hApply(oldH.H, it.x + it.W / 2, it.y), q = hApply(nc.Hi, ci[0], ci[1]);
+      const ci = hApply(oldH.H, it.x + it.W / 2, it.y); ci[1] = vwarpY(oldC, ci[1]); const q = toPlane(p, ci);
       it.x = +(q[0] - it.W / 2).toFixed(1); it.y = +q[1].toFixed(1);
     }
-    if (it.type === 'can' || it.type === 'pipe') it.pts = it.pts.map(v => { const ci = hApply(oldH.H, v[0], v[1]); return hApply(nc.Hi, ci[0], ci[1]); });
+    if (it.type === 'can' || it.type === 'pipe') it.pts = it.pts.map(v => { const ci = hApply(oldH.H, v[0], v[1]); ci[1] = vwarpY(oldC, ci[1]); return toPlane(p, ci); });
   }
   for (const it of screensOf(p)) if (it.auto) autoPlace(p, it); else applyRef(p, it);
   return true;
@@ -1312,17 +1323,46 @@ function shellColor(m) {
   }
   return m._shell;
 }
-function drawDeviceSides(g, p, s, dev, br) {
-  const col = shellColor(getModel(s.model)), light = lightAngle(p) * Math.PI / 180, lx = Math.cos(light), ly = -Math.sin(light);
+function drawDeviceSides(g, p, s, dev, br, tone) {
+  const col = shellColor(getModel(s.model)).map((v, i) => v + (tone ? tone.lift[i] * (1 - v / 255) : 0)), light = lightAngle(p) * Math.PI / 180, lx = Math.cos(light), ly = -Math.sin(light);
   for (const f of dev.faces) {
-    const [b0, b1, f1, f0] = f.q, nrm = [[0, -1], [1, 0], [0, 1], [-1, 0]][f.side], lit = clamp(0.62 + 0.38 * (nrm[0] * lx + nrm[1] * ly) + (f.side === 0 ? 0.18 : f.side === 2 ? -0.18 : 0), 0.3, 1.25) * br;
-    const lift = Math.max(...col) < 70 ? 18 : 0;   // carcaça preta: a lateral pega um pouco de luz (senão vira um borrão)
+    const [b0, b1, f1, f0] = f.q, nrm = [[0, -1], [1, 0], [0, 1], [-1, 0]][f.side], lit = clamp(0.8 + 0.3 * (nrm[0] * lx + nrm[1] * ly) + (f.side === 0 ? 0.12 : f.side === 2 ? -0.15 : 0), 0.45, 1.15) * br;
+    const lift = Math.max(...col) < 70 ? 6 : 0;   // carcaça preta: a lateral pega um pouco de luz (senão vira um borrão)
     const m0 = mid(b0, b1), m1 = mid(f0, f1), gr = g.createLinearGradient(m0[0], m0[1], m1[0], m1[1]);
     gr.addColorStop(0, `rgb(${col.map(v => Math.round((v + lift) * lit * 0.55)).join(',')})`); gr.addColorStop(1, `rgb(${col.map(v => Math.round(clamp((v + lift) * lit, 0, 255))).join(',')})`);
     g.fillStyle = gr; polyPath(g, f.q); g.fill();
   }
 }
+/* Integração com a foto (o que tira a cara de "PNG colado"):
+   - preto da tela = preto da foto: nenhum ponto da tela pode ser mais escuro que o que a câmera registrou ali perto
+     (o vidro preto reflete o ambiente; a câmera nunca chega no zero). Sobe o preto até o nível escuro da própria foto,
+     com a cor dela (ambiente quente ou frio);
+   - granulado da foto: mede o ruído real da foto em volta e aplica o mesmo na tela. */
+function photoTone(p, c) {
+  const s = p.small, k = s.width / p.w, xs = c.map(q => q[0] * k), ys = c.map(q => q[1] * k);
+  const ex = (Math.max(...xs) - Math.min(...xs)) * 1.2, ey = (Math.max(...ys) - Math.min(...ys)) * 1.2;
+  const x0 = clamp(Math.floor(Math.min(...xs) - ex), 0, s.width - 1), x1 = clamp(Math.ceil(Math.max(...xs) + ex), x0 + 1, s.width);
+  const y0 = clamp(Math.floor(Math.min(...ys) - ey), 0, s.height - 1), y1 = clamp(Math.ceil(Math.max(...ys) + ey), y0 + 1, s.height);
+  const key = [x0, x1, y0, y1].join(','); if (p._tone && p._tone.key === key) return p._tone;
+  const d = smallPx(p), arr = [];
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = (y * s.width + x) * 4; arr.push([0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2], d[i], d[i + 1], d[i + 2]]); }
+  arr.sort((a1, b1) => a1[0] - b1[0]);
+  const lo = arr.slice(0, Math.max(1, Math.floor(arr.length * 0.03))), avg = ch => lo.reduce((t, q) => t + q[ch], 0) / lo.length;
+  const L0 = avg(0), kk = clamp(L0, 0, 46) * 0.8 / Math.max(1, L0);
+  const lift = [avg(1) * kk, avg(2) * kk, avg(3) * kk];
+  // ruído: diferença de cada pixel para a média dos vizinhos, nas partes lisas, na resolução real da foto
+  let noise = 2.5;
+  try {
+    const cw = 96, ch = 96, cx = clamp(Math.round((Math.min(...c.map(q => q[0])) - cw - 8)), 0, Math.max(0, p.w - cw)), cy = clamp(Math.round(c.reduce((t, q) => t + q[1], 0) / 4 - ch / 2), 0, Math.max(0, p.h - ch));
+    const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch; const g2 = cv.getContext('2d', {willReadFrequently: true}); g2.drawImage(p.img, cx, cy, cw, ch, 0, 0, cw, ch);
+    const q = g2.getImageData(0, 0, cw, ch).data, L = i => 0.2126 * q[i] + 0.7152 * q[i + 1] + 0.0722 * q[i + 2], res = [];
+    for (let y = 1; y < ch - 1; y += 2) for (let x = 1; x < cw - 1; x += 2) { const i = (y * cw + x) * 4, m = (L(i - 4) + L(i + 4) + L(i - cw * 4) + L(i + cw * 4)) / 4; res.push(Math.abs(L(i) - m)); }
+    res.sort((a1, b1) => a1 - b1); noise = clamp(res[Math.floor(res.length * 0.5)] * 1.6, 0.8, 9);
+  } catch (e) {}
+  return (p._tone = {key, lift, noise});
+}
 function drawScreen(g, p, s, quick) {
+  syncDims(p, s);
   let c = screenCorners(p, s);
   if (quick) { g.beginPath(); c.forEach((q, i) => i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])); g.closePath(); g.fillStyle = 'rgba(20,20,22,.85)'; g.fill(); g.strokeStyle = '#f7931e'; g.lineWidth = Math.max(1, p.w * 0.002); g.stroke(); return; }
   const hpx = Math.max(dist(c[0], c[3]), dist(c[1], c[2])), wpx = Math.max(dist(c[0], c[1]), dist(c[3], c[2]));
@@ -1349,10 +1389,11 @@ function drawScreen(g, p, s, quick) {
     quad(hpx * 0.006, 1.004); g.fill(); g.restore();
   }
   if (isTela) drawScreenAmbient(g, p, s, c, hpx);
-  if (dev) { if (dev.D > 0) drawDeviceSides(g, p, s, dev, s.bright == null ? autoBright(p, c) : s.bright); c = dev.front; }
+  const tone = isTela ? photoTone(p, c) : null;
+  if (dev) { if (dev.D > 0) drawDeviceSides(g, p, s, dev, s.bright == null ? autoBright(p, c) : s.bright, tone); c = dev.front; }
   const H = homography([[0, 0], [1, 0], [1, 1], [0, 1]], c); if (!H) return;
   const Hi = hInv(H); if (!Hi) return;
-  const rfK = dev && dev.D > 0 ? 0.07 : 0.24, glK = dev && dev.D > 0 ? 6 : 16;   // tela reta: vidro antirreflexo, preto fica preto e as cores firmes
+  const rfK = dev && dev.D > 0 ? 0.1 : 0.24, glK = dev && dev.D > 0 ? 5 : 16, lift = tone ? tone.lift : [0, 0, 0];   // tela reta: vidro antirreflexo, preto fica preto e as cores firmes
   const env = envPixels(p), eks = env.w / p.w, ecx = (c[0][0] + c[1][0] + c[2][0] + c[3][0]) / 4, ecy = (c[0][1] + c[1][1] + c[2][1] + c[3][1]) / 4, rf = [0, 0, 0];
   const xs = c.map(q => q[0]), ys = c.map(q => q[1]);
   const x0 = Math.max(0, Math.floor(Math.min(...xs)) - 1), x1 = Math.min(p.w, Math.ceil(Math.max(...xs)) + 1);
@@ -1384,12 +1425,13 @@ function drawScreen(g, p, s, quick) {
       const al = ((td[k00 + 3] * (1 - ax) + td[k10 + 3] * ax) * (1 - ay) + (td[k01 + 3] * (1 - ax) + td[k11 + 3] * ax) * ay) / 255;
       for (let ch = 0; ch < 3; ch++) {
         const val = (td[k00 + ch] * (1 - ax) + td[k10 + ch] * ax) * (1 - ay) + (td[k01 + ch] * (1 - ax) + td[k11 + ch] * ax) * ay;
-        const o = (val * br + (rf[ch] + glT) * (dev && dev.D > 0 ? 1 - val / 320 : 1)) * al + d[kb + ch] * (1 - al);
+        const dk = 1 - val / 255, sc = val * br + (rf[ch] + glT) * (dev && dev.D > 0 ? dk * dk : 1), lc = lift[ch];
+        const o = (lc + sc * (1 - lc / 255)) * al + d[kb + ch] * (1 - al);
         if (ch === 0) r += o; else if (ch === 1) gg += o; else b += o;
       }
     }
     if (!n) continue;
-    const a = n / 4, nz = s.noise ? (Math.random() - 0.5) * s.noise * 2 * a : 0;
+    const nzA = tone && (s.noise == null || s.noise === 3) ? tone.noise : s.noise, a = n / 4, nz = nzA ? (Math.random() - 0.5) * nzA * 2 * a : 0;
     d[kb] = d[kb] * (1 - a) + r / 4 + nz; d[kb + 1] = d[kb + 1] * (1 - a) + gg / 4 + nz; d[kb + 2] = d[kb + 2] * (1 - a) + b / 4 + nz;
   }
   g.putImageData(img, x0, y0);
@@ -2073,7 +2115,7 @@ function screenResizeHandles(s) {
   const c = screenCorners(cur, s), M = (a, b) => mid(c[a], c[b]), k = kxy(cur), MIN_W = 10, MIN_H = 4;
   const done = () => { s.auto = false; s.custom = true; applyRef(cur, s); };   // alinhada à referência: a linha segura o topo (ou a base)
   // telas: sempre na proporção real do modelo (nunca deformam); racks: Shift estica livre
-  const realRatio = s.type === 'screen' ? (s.custom ? s.H / s.W : modelH(getModel(s.model)) / getModel(s.model).W) : s.H / s.W, free = () => !!window.__shift;   // Shift: só o lado puxado
+  const realRatio = s.type === 'screen' ? (s.custom ? s.H / s.W : (fd => fd[1] / fd[0])(fitDims(getModel(s.model)))) : s.H / s.W, free = () => !!window.__shift;   // Shift: só o lado puxado
   const corner = (fx, fy) => v => {
     const q = toPlane(cur, v), ratio = realRatio, ax = fx ? s.x : s.x + s.W, ay = fy ? s.y : s.y + s.H * k;
     const W = Math.max(MIN_W, Math.abs(q[0] - ax)), Hc = free() ? Math.max(MIN_H, Math.abs(q[1] - ay) / k) : W * ratio;   // canto com Shift: largura e altura livres
@@ -3693,13 +3735,13 @@ function refreshDlg() {
   const ar = a.width / a.height, r = m.W / modelH(m), differ = Math.abs(r - ar) / ar > 0.012;
   $('#mInfo').textContent = !m.H ? `Altura automática pela imagem: ${cm(modelH(m))} cm.`
     : !differ ? 'A imagem e as medidas têm o mesmo formato.'
-    : m.kind === 'tela' ? 'A imagem tem formato diferente das medidas. O tamanho real é respeitado e a imagem é ajustada sem distorcer (só o fundo liso cresce; textos e borda ficam como estão).'
+    : m.kind === 'tela' ? ((fd => fd[0] === m.W && fd[1] === modelH(m) ? 'A imagem tem formato diferente das medidas: só o fundo liso dela cresce; textos, logo e borda ficam exatamente como na imagem.' : `A imagem tem formato diferente das medidas e não tem fundo liso para ajustar: a tela segue a imagem como ela é (borda e conteúdo iguais), com ${cm(fd[0])} × ${cm(fd[1])} cm. Para usar ${cm(m.W)} × ${cm(modelH(m))}, a imagem precisa ter esse formato.`)(fitDims(m)))
     : 'A imagem tem formato diferente das medidas e será esticada. Deixe a altura vazia para seguir a imagem.';
   $('#mDel').classList.toggle('hide', models.length <= 1);
 }
 function modelChanged() {
-  const m = dlgModel; m._fit = {}; delete m._shell; saveModels();
-  for (const ph of photos) for (const s of screensOf(ph)) if (s.model === m.id && !s.custom) { const cx = s.x + s.W / 2; s.W = m.W; s.H = modelH(m); s.x = +(cx - s.W / 2).toFixed(1); if (s.auto && ph.calib) autoPlace(ph, s); }
+  const m = dlgModel; m._fit = {}; m._fitOK = {}; delete m._shell; saveModels();
+  for (const ph of photos) for (const s of screensOf(ph)) if (s.model === m.id && !s.custom) { const cx = s.x + s.W / 2; [s.W, s.H] = fitDims(m); s.x = +(cx - s.W / 2).toFixed(1); if (s.auto && ph.calib) autoPlace(ph, s); }
   refreshDlg(); render(); refreshUI();
 }
 const reArt = () => (dlgModel.blob ? Promise.resolve() : loadModelArt(dlgModel)).then(modelChanged);
