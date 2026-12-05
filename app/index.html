@@ -337,6 +337,12 @@ details.fold[open]{padding-bottom:10px}
     <div class="panel" data-panel="medida">
       <div class="mrow"><span class="mdot" style="background:#2f80ff"></span><b>Largura</b><input type="number" id="calW" step="0.5" placeholder="—"><span class="small">cm</span><button class="btn sm" id="bMeasW">Marcar</button></div>
       <div class="mrow"><span class="mdot" style="background:#ef3b3b"></span><b>Altura</b><input type="number" id="calH" step="0.5" placeholder="—"><span class="small">cm</span><button class="btn sm" id="bMeasH">Marcar</button></div>
+      <div id="hlTopBox" class="hide" style="margin:-2px 0 8px">
+        <p class="small" style="margin:0 0 4px">A linha vermelha vai do piso até:</p>
+        <div class="seg" id="hlTopSeg"><button data-ht="teto">O teto</button><button data-ht="ponto">Outro ponto (porta…)</button></div>
+        <div class="mrow hide" id="ceilCmRow" style="margin-top:6px"><span class="mdot" style="background:#b06cff"></span><b>Pé-direito</b><input type="text" inputmode="decimal" id="calCeilCm" placeholder="não sei"><span class="small">cm</span></div>
+        <p class="small hide" id="hlTopHelp" style="margin:4px 0 0">O resto da foto é calculado pela escala dessa medida. Se souber o pé-direito, informe e o teto entra no lugar certo (mesmo fora da foto); se não, deixe vazio ou marque o teto na foto.</p>
+      </div>
       <div class="mrow"><span class="mdot" style="background:#22b14c"></span><b>Piso</b><span class="small" id="floorTxt"></span><button class="btn sm" id="bFloor">Marcar</button></div>
       <div class="mrow"><span class="mdot" style="background:#b06cff"></span><b>Teto</b><span class="small" id="ceilTxt"></span><button class="btn sm" id="bCeil">Marcar</button></div>
       <label class="chk"><input type="checkbox" class="autoSnap"><span>Ajuste automático<br><span class="small">Grudar nas quinas ao medir e travar sozinho quando o traço está quase reto. Desligue se estiver atrapalhando (o <kbd>Shift</kbd> continua funcionando).</span></span></label>
@@ -1119,7 +1125,14 @@ function kxy() { return 1; }   // o plano já está em cm reais nas duas direç�
 const pxPerCm = p => (isPlaneW(WALL) && planeOf(p, WALL)) ? planePx(planeOf(p, WALL)) : (WALL === 'side' && p.calib.cam && p.calib.cam.Xs != null) ? p.calib.cam.fy / Math.max(1, p.calib.cam.Zb - WALL_U) : (p.calib.pts[1][0] - p.calib.pts[0][0]) / p.calib.w;
 const hPlane = (p, s) => s.H * kxy(p);
 function floorImg(p) { const c = p && p.calib; if (!c || c.noFloor) return null; if (c.floor) return c.floor; return c.hl ? (c.hl[0][1] > c.hl[1][1] ? c.hl[0] : c.hl[1]) : null; }
-function ceilImg(p) { const c = p && p.calib; if (!c || c.noCeil) return null; if (c.ceil) return c.ceil; return c.hl ? (c.hl[0][1] < c.hl[1][1] ? c.hl[0] : c.hl[1]) : null; }
+function ceilImg(p) {
+  const c = p && p.calib; if (!c || c.noCeil) return null; if (c.ceil) return c.ceil; if (!c.hl) return null;
+  if (c.hlTop === 'ponto') {   // a linha vermelha vai até outro ponto (ex.: topo da porta): teto só pelo pé-direito, se informado (pode ficar fora da foto)
+    if (!(c.ceilCm > 0)) return null; const f = floorImg(p); if (!f) return null;
+    return inWall(null, () => { const fp = toPlane(p, f); return toImg(p, [fp[0], fp[1] - c.ceilCm]); });
+  }
+  return c.hl[0][1] < c.hl[1][1] ? c.hl[0] : c.hl[1];
+}
 const floorPlaneY = p => inWall(null, () => { const f = floorImg(p); return f ? toPlane(p, f)[1] : null; });   // a altura vale para as duas paredes
 const ceilPlaneY = p => inWall(null, () => { const f = ceilImg(p); return f ? toPlane(p, f)[1] : null; });
 const FOLGA_TETO = 2;
@@ -2950,7 +2963,7 @@ ov.addEventListener('mousedown', e => {
     if (dist(a, b) * css.sc < 8) { refreshUI(); drawOverlay(); return; }
     pendLine = {a, b, kind};
     const c0 = cur.calib, prev = kind === 'measW' ? (c0 ? c0.wcm : '') : (c0 && c0.hl ? c0.hcm : '');
-    askCm(mid(a, b), prev, kind === 'measW' ? 'Largura:' : 'Altura:', v => {
+    askCm(mid(a, b), prev, kind === 'measW' ? 'Largura:' : 'Altura (do piso até o ponto):', v => {
       pendLine = null;
       if (v == null) { tool = toolForTab('medida'); render(); refreshUI(); return; }
       pushUndo();
@@ -2962,6 +2975,9 @@ ov.addEventListener('mousedown', e => {
       } else {
         changeCalib(cur, c => { c.hl = [a, b]; c.hcm = v; c.floor = null; c.ceil = null; c.noFloor = false; c.noCeil = false; });
         if (maybeAutoFix(() => goTab('elem'))) return;
+        // a linha não chegou perto do topo da foto: provavelmente não é o teto (porta, botoeira...) -> pergunta no painel
+        const topY = Math.min(a[1], b[1]);
+        if (!cur.calib.hlTop && topY > cur.h * 0.12) { tool = 'select'; render(); refreshUI(); flash('A linha vermelha vai até o teto ou até outro ponto (ex.: porta)? Escolha logo abaixo da Altura. O resto da foto é calculado pela escala.'); return; }
         render(); goTab('elem');                                            // fluxo: altura -> elementos
       }
     });
@@ -3301,7 +3317,11 @@ function refreshUI() {
     el.textContent = tool === t ? 'Marcando…' : (has ? 'Refazer' : 'Marcar');
   }
   for (const [el, has, key] of [['#floorTxt', fl, 'floor'], ['#ceilTxt', ce, 'ceil']])
-    $(el).innerHTML = !has ? '—' : `<span style="color:#3ccf6e;font-weight:600">✓ marcado</span>${cb[key] ? '' : ' (pela altura)'}`;
+    $(el).innerHTML = !has ? (key === 'ceil' && cb && cb.hl && cb.hlTop === 'ponto' && !cb.noCeil ? '<span class="small">desconhecido</span>' : '—') : `<span style="color:#3ccf6e;font-weight:600">✓ marcado</span>${cb[key] ? '' : key === 'ceil' && cb.hlTop === 'ponto' ? ` (pé-direito ${cm(cb.ceilCm)} cm)` : ' (pela altura)'}`;
+  { const ht = (cb && cb.hlTop) || 'teto'; $('#hlTopBox').classList.toggle('hide', !(cb && cb.hl));
+    $$('#hlTopSeg button').forEach(b => b.classList.toggle('on', b.dataset.ht === ht));
+    $('#ceilCmRow').classList.toggle('hide', ht !== 'ponto'); $('#hlTopHelp').classList.toggle('hide', ht !== 'ponto');
+    if (document.activeElement !== $('#calCeilCm')) $('#calCeilCm').value = cb && cb.ceilCm > 0 ? String(cb.ceilCm).replace('.', ',') : ''; }
   $('#bDelH').classList.toggle('hide', !(cb && cb.hl)); $('#autoFix').checked = defaults.autoFix !== false;
   { const br = $('#bRef'), n = refsOf(cur).length; br.disabled = !cb; br.style.opacity = cb ? '' : '.45'; br.classList.toggle('on', tool === 'measRef'); br.textContent = tool === 'measRef' ? 'Clique na foto…' : n ? '+ Outra' : 'Marcar';
     $('#refTxt').textContent = n ? `${n} linha${n > 1 ? 's' : ''}` : '—'; renderRefs(); }
@@ -3329,7 +3349,7 @@ function refreshUI() {
   { const nR = cur && cur.checks ? cur.checks.length : 0, br = $('#bRuler'); br.disabled = !cb; br.style.opacity = cb ? '' : '.45'; br.classList.toggle('on', tool === 'check'); br.textContent = tool === 'check' ? 'Medindo…' : 'Medir';
     $('#rulerTxt').textContent = nR ? `${nR} medida${nR > 1 ? 's' : ''}` : '—'; $('#bRulerClr').classList.toggle('hide', !nR); }
   $('#calProg').innerHTML = !cur ? '' : !cb ? 'Marque a <b>largura</b> de algo conhecido na parede. O app pergunta a medida na hora.'
-    : !cb.hl ? 'Falta a <b>altura</b> (do teto ao piso). Sem ela, a vertical é estimada pela largura e pode errar alguns por cento, ainda mais com uma linha azul curta. Marque a altura para medidas verticais exatas.'
+    : !cb.hl ? 'Falta a <b>altura</b>: do piso até o teto <b>ou até qualquer ponto conhecido</b> (ex.: topo da porta = 210). Sem ela, a vertical é estimada pela largura e pode errar alguns por cento, ainda mais com uma linha azul curta. Marque a altura para medidas verticais exatas.'
     : !fl ? 'Falta o <b>piso</b>: marque a altura (do teto ao piso) ou clique em Piso → Marcar.' : 'Pronto. Use a aba <b>Elementos</b> para colocar a tela.';
   if (cb && cb.hl) {
     void 0;   // a diferença de escala agora aparece em "Proporção da foto", com a escolha
@@ -3479,6 +3499,10 @@ function renderLayers() {
 $('#bMeasW').onclick = () => { if (!cur) return; endAsk(false); sel = null; setTool('measW'); render(); };
 $('#bMeasH').onclick = () => { if (!cur || !cur.calib) return; endAsk(false); sel = null; setTool('measH'); render(); };
 $('#bFloor').onclick = () => { if (!cur || !cur.calib) return; sel = null; setTool('measFloor'); render(); };
+$$('#hlTopSeg button').forEach(b => b.onclick = () => { if (!cur || !cur.calib || !cur.calib.hl) return; pushUndo(); changeCalib(cur, c => { c.hlTop = b.dataset.ht; }); render(); refreshUI();
+  flash(b.dataset.ht === 'ponto' ? 'Linha vermelha = altura de um ponto conhecido. A escala vale para a foto toda; informe o pé-direito se souber.' : 'Linha vermelha vai do piso ao teto.'); });
+$('#calCeilCm').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') $('#calCeilCm').blur(); });
+$('#calCeilCm').addEventListener('change', () => { if (!cur || !cur.calib) return; const v = parseCm($('#calCeilCm').value); pushUndo(); changeCalib(cur, c => { c.ceilCm = v > 0 ? v : null; c.noCeil = false; }); render(); refreshUI(); });
 $('#bCeil').onclick = () => { if (!cur || !cur.calib) return; sel = null; setTool('measCeil'); render(); };
 $('#bRef').onclick = () => { if (!cur || !cur.calib) { flash('Marque antes a largura (e a altura) da parede.'); return; } endAsk(false); sel = null; setTool(tool === 'measRef' ? 'select' : 'measRef'); render(); };
 function renderRefs() {
