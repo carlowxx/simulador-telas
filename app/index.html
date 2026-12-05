@@ -31,6 +31,17 @@ header{display:flex;align-items:center;gap:10px;height:58px;padding:0 12px 0 14p
 .condo:focus-within{border-color:var(--acc);color:var(--acc)}
 .strip{display:flex;gap:8px;overflow-x:auto;flex:1;align-items:center;height:100%;padding:0 4px;scrollbar-width:none}
 .strip::-webkit-scrollbar{display:none}
+.stripWrap{position:relative;flex:1;min-width:0;height:100%;display:flex;align-items:center}
+.stripWrap.ovf .strip{cursor:grab}
+.strip.dragging,.strip.dragging .thumb{cursor:grabbing}
+.strip.dragging .thumb{pointer-events:none}
+.stripWrap.l .strip{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 46px);mask-image:linear-gradient(90deg,transparent 0,#000 46px)}
+.stripWrap.r .strip{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 46px),transparent 100%);mask-image:linear-gradient(90deg,#000 calc(100% - 46px),transparent 100%)}
+.stripWrap.l.r .strip{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 46px,#000 calc(100% - 46px),transparent 100%);mask-image:linear-gradient(90deg,transparent 0,#000 46px,#000 calc(100% - 46px),transparent 100%)}
+.sarr{position:absolute;top:50%;transform:translateY(-50%);z-index:3;width:28px;height:42px;border-radius:8px;border:1px solid var(--line);background:rgba(28,31,36,.95);color:#fff;font-size:22px;line-height:1;display:none;align-items:center;justify-content:center;padding:0 0 3px;box-shadow:0 2px 8px rgba(0,0,0,.45)}
+.sarr:hover{background:var(--acc);border-color:var(--acc)}
+#stripL{left:0} #stripR{right:0}
+.stripWrap.l #stripL,.stripWrap.r #stripR{display:flex}
 .thumb{position:relative;flex:none;height:42px;border-radius:7px;overflow:hidden;outline:2px solid transparent;outline-offset:1px;opacity:.55}
 .thumb img{height:100%;display:block}
 .thumb.sel{outline-color:var(--acc);opacity:1}
@@ -304,7 +315,7 @@ details.fold[open]{padding-bottom:10px}
 <header>
   <div class="brand"><span class="logo" data-i="tela"></span>Simulador de Telas <span class="small" id="ver"></span></div>
   <label class="condo" title="Projeto: os arquivos vão para Imagens\Simulações\(nome do projeto)"><span data-i="folder" data-s="1"></span><input id="condo" placeholder="Nome do projeto (pasta)"></label>
-  <div class="strip" id="photos"></div>
+  <div class="stripWrap" id="stripWrap"><button class="sarr" id="stripL" title="Fotos anteriores">‹</button><div class="strip" id="photos"></div><button class="sarr" id="stripR" title="Mais fotos">›</button></div>
   <button class="icon hide" id="bCloseAll" title="Fechar todas as fotos" data-i="trash"></button>
   <button class="add" id="bOpen" title="Abrir fotos ou arquivos editáveis (.simtela)" data-i="images" data-s="1">Abrir</button>
   <input type="file" id="fOpen" accept="image/*,.simtela,.json" multiple hidden>
@@ -2551,7 +2562,7 @@ function closeAllNow() {
 function renderList() {
   scheduleSave();
   const sig = photos.map(p => p.id + p.name + photoStatus(p)[1] + (p === cur ? '*' : '')).join('|'); if (sig === listSig) return; listSig = sig;
-  const box = $('#photos'); box.innerHTML = '';
+  const box = $('#photos'), keep = box.scrollLeft; box.innerHTML = '';
   photos.forEach(p => {
     const st = photoStatus(p), d = document.createElement('button'); d.className = 'thumb' + (p === cur ? ' sel' : ''); d.title = p.name;
     d.innerHTML = `<img src="${p.thumb}" alt=""><span class="tinfo"><b></b><span class="${st[1]}">${st[0]}</span></span><span class="x" title="Remover foto">×</span>`;
@@ -2559,8 +2570,46 @@ function renderList() {
     d.onclick = () => selectPhoto(p); d.title = p.name + ' · duplo clique para renomear';
     d.ondblclick = () => { $('#photoName').focus(); $('#photoName').select(); };
     d.querySelector('.x').onclick = e => { e.stopPropagation(); removePhoto(p); };
+    d.querySelector('img').draggable = false;
     box.appendChild(d);
   });
+  box.scrollLeft = keep;                                                    // reconstruir a lista não volta para o começo
+  const sid = cur && cur.id; if (sid !== stripSelId) { stripSelId = sid; const s = box.querySelector('.thumb.sel'); if (s) stripShow(s); }
+  stripArrows();
+}
+// faixa de fotos: arrastar com o mouse, roda do mouse e setas quando passa do limite
+var stripSelId = null;
+function stripArrows() {
+  const b = $('#photos'), w = $('#stripWrap'), max = b.scrollWidth - b.clientWidth;
+  w.classList.toggle('ovf', max > 2); w.classList.toggle('l', b.scrollLeft > 2); w.classList.toggle('r', b.scrollLeft < max - 2);
+}
+function stripShow(el) {               // deixa a miniatura inteira à vista (sem ficar embaixo das setas)
+  const b = $('#photos'), pad = 40, x0 = el.offsetLeft - b.offsetLeft, x1 = x0 + el.offsetWidth;
+  if (x0 - pad < b.scrollLeft) b.scrollLeft = Math.max(0, x0 - pad);
+  else if (x1 + pad > b.scrollLeft + b.clientWidth) b.scrollLeft = x1 + pad - b.clientWidth;
+}
+{ const b = $('#photos'); let st = null, moved = false;
+  const page = dir => b.scrollBy({left: dir * Math.max(160, b.clientWidth * 0.75), behavior: 'smooth'});
+  $('#stripL').onclick = () => page(-1); $('#stripR').onclick = () => page(1);
+  b.addEventListener('scroll', stripArrows, {passive: true});
+  addEventListener('resize', stripArrows);
+  b.addEventListener('wheel', e => {                       // roda vertical rola a faixa na horizontal
+    if (b.scrollWidth <= b.clientWidth) return;
+    const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY; if (!d) return;
+    e.preventDefault(); b.scrollLeft += e.deltaMode === 1 ? d * 40 : d;
+  }, {passive: false});
+  b.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || b.scrollWidth <= b.clientWidth || e.target.closest('.x')) return;
+    st = {x: e.clientX, s: b.scrollLeft, id: e.pointerId}; moved = false;
+  });
+  b.addEventListener('pointermove', e => {
+    if (!st || e.pointerId !== st.id) return; const dx = e.clientX - st.x;
+    if (!moved && Math.abs(dx) > 5) { moved = true; b.classList.add('dragging'); try { b.setPointerCapture(st.id); } catch (_) {} }
+    if (moved) b.scrollLeft = st.s - dx;
+  });
+  const end = () => { if (!st) return; st = null; b.classList.remove('dragging'); if (moved) setTimeout(() => moved = false, 0); };
+  b.addEventListener('pointerup', end); b.addEventListener('pointercancel', end);
+  b.addEventListener('click', e => { if (moved) { e.stopPropagation(); e.preventDefault(); } }, true);   // arrastar não abre a foto
 }
 $('#bOpen').onclick = () => $('#fOpen').click();
 $('#bCloseAll').onclick = closeAll;
