@@ -557,6 +557,7 @@ details.fold[open]{padding-bottom:10px}
   <div class="row">Largura <input type="number" class="fld" id="mW" step="0.1"> cm &nbsp; Altura <input type="number" class="fld" id="mH" step="0.1" placeholder="auto"> cm</div>
   <div class="row">Base a <input type="number" class="fld" id="mBase" step="1" placeholder="livre"> cm do piso &nbsp; Inclinação <input type="number" class="fld" id="mTilt" step="1" style="width:56px"> °</div>
   <div class="row" id="mDepthRow">Profundidade <input type="number" class="fld" id="mDepth" step="0.5" min="0" placeholder="3"> cm <span class="small">&nbsp;espessura do aparelho: dá a lateral em 3D e a sombra (também nas inclinadas; 0 = sem)</span></div>
+  <div class="row" id="mBezRow">Moldura <input type="number" class="fld" id="mBez" step="0.1" min="0" placeholder="auto"> cm <span class="small" id="mBezHelp"></span></div>
   <p class="small" id="mInfo"></p>
   <div class="dlgfoot"><button class="btn danger" id="mDel">Excluir este modelo</button><span class="sp"></span><button class="btn" id="mNew">+ Novo</button><button class="btn primary" id="mOk">Pronto</button></div>
 </dialog>
@@ -773,14 +774,14 @@ function placeholderArt(m) {
   return c;
 }
 async function loadModelArt(m) {
-  m._fit = {}; m._fitOK = {}; delete m._shell; delete m._cols; delete m._rad;
+  m._fit = {}; m._fitOK = {}; delete m._shell; delete m._cols; delete m._rad; delete m._geo;
   try { m._art = m.blob ? prepArt(await loadImg(URL.createObjectURL(m.blob))) : placeholderArt(m); }
   catch (e) { m._art = placeholderArt(m); }
   const t = document.createElement('canvas'); t.width = 220; t.height = Math.max(1, Math.round(220 * m._art.height / m._art.width));
   t.getContext('2d').drawImage(m._art, 0, 0, t.width, t.height); m._thumb = t.toDataURL();
 }
 const modelH = m => m.H || +(m.W / (m._art.width / m._art.height)).toFixed(1);
-const saveModels = () => idb.set('models', models.map(({_art, _fit, _fitOK, _thumb, _shell, _cols, _rad, ...r}) => r));
+const saveModels = () => idb.set('models', models.map(({_art, _fit, _fitOK, _thumb, _shell, _cols, _rad, _geo, ...r}) => r));
 async function initModels() {
   models = await idb.get('models');
   if (!Array.isArray(models) || !models.length) {
@@ -950,6 +951,7 @@ function artFor(s) {
 function fitDims(m) {
   const W = m.W, H = modelH(m), a = m._art; if (m.kind !== 'tela' || !a) return [W, H];
   const ar = a.width / a.height, r = W / H; if (Math.abs(r - ar) / ar < 0.012) return [W, H];
+  if (trustModelSize(m, W, H)) return [W, H];   // imagem fotografada de lado: as medidas do modelo é que valem
   const key = 'k' + r.toFixed(3); m._fitOK = m._fitOK || {};
   if (m._fitOK[key] == null) m._fitOK[key] = !!stretchFlat(a, r, false);
   if (m._fitOK[key]) return [W, H];
@@ -1284,7 +1286,8 @@ function drawScreenAmbient(g, p, s, c, hpx) {
    modelo, padrão 3 cm). A câmera vê a lateral fina do lado de lá do centro da foto, a frente cresce um pouco na
    perspectiva e a sombra é curta e macia, do tamanho da profundidade: dá a sensação de camadas, como no Photoshop. */
 // reta: 3 cm se o modelo não diz nada; inclinada: só quando o modelo tem profundidade (mantém o visual aprovado do elevador)
-const screenDepth = s => { const m = getModel(s.model); if (m.kind !== 'tela') return 0; return m.depth ?? ((s.tilt || 0) > 0.5 ? 0 : 3); };
+const modelDepth = (m, tilt) => { if (m.kind !== 'tela') return 0; if (m.depth != null) return m.depth; const k = knownDev(m.W, m.H); return k ? k.depth : (tilt || 0) > 0.5 ? 0 : 3; };
+const screenDepth = s => modelDepth(getModel(s.model), s.tilt);
 /* Aparelho em 3D. Reta: frente D cm à frente da parede. Inclinada: o aparelho gira preso pelo topo (suporte articulado),
    a base se afasta da parede H·sen(θ) e a altura vista encolhe para H·cos(θ); a frente fica D cm à frente do fundo,
    na direção em que a tela aponta (para baixo e para fora). Cada canto vira um ponto 3D projetado pela câmera da foto. */
@@ -1305,8 +1308,7 @@ function screenDevice(p, s) {
   const nY = sn, nO0 = cs, nX = -nO0 * sp, nO = nO0 * cp;   // direção para onde a tela aponta
   const P3 = (i, d) => { const u = U[i], o = Op[i]; return [xm + u * cp - o * sp + nX * d, Yp[i] + nY * d, u * sp + o * cp + nO * d]; };
   // posição na foto de um ponto afastado "o" cm da parede: a régua da foto dá o ponto na parede, a câmera dá o afastamento
-  const pl = isPlaneW(w) ? planeOf(p, w) : null;
-  const at3 = (x, y, o) => { if (pl) return planeImg(pl, x, y, o); const q = [x, y], b = toImg(p, q); if (!o) return b; const a0 = proj(p, wall3(p, w, q, 0)), a1 = proj(p, wall3(p, w, q, o)); return [b[0] + a1[0] - a0[0], b[1] + a1[1] - a0[1]]; };
+  const E = eyeOf(p, w), at3 = (x, y, o) => { const k = E[2] / Math.max(E[2] * 0.1, E[2] - o); return toImg(p, [E[0] + (x - E[0]) * k, E[1] + (y - E[1]) * k]); };
   const B3 = [0, 1, 2, 3].map(i => P3(i, 0)), F3 = [0, 1, 2, 3].map(i => P3(i, D));
   const back = B3.map(P => at3(...P)), front = F3.map(P => at3(...P));
   const wallQ = Math.abs(ph) > 0.005 ? back : B3.map(P => toImg(p, [P[0], P[1]]));   // onde a sombra cai (girada: na própria parede em ângulo)
@@ -1320,7 +1322,7 @@ function screenDevice(p, s) {
       faces.push({q: [L(back[i], back[j], t), L(back[i], back[j], 1 - t), L(front[i], front[j], 1 - t), L(front[i], front[j], t)], side: i});
     }
   }
-  return {back, front, faces, D, rc, wallQ, out: Math.abs(ph) > 0.005 ? 0 : hp * as};
+  return {back, front, faces, D, rc, wallQ, o0: Oc - oMin, out: Math.abs(ph) > 0.005 ? 0 : hp * as};
 }
 // raio do canto arredondado da arte (fração da largura): onde a primeira linha opaca começa na borda
 function cornerRadius(m) {
@@ -1385,8 +1387,269 @@ function photoTone(p, c) {
   } catch (e) {}
   return (p._tone = {key, lift, noise});
 }
+/* ================= aparelho 3D (placa de vídeo) =================
+   A imagem do modelo deixa de ser "colada": ela só fornece o CONTEÚDO da tela e as medidas da moldura. O aparelho é
+   construído em 3D (vidro, borda chanfrada, lateral) e cada pixel da foto vira um raio que sai da câmera da foto e bate
+   (ou não) nele. Sombra na parede, reflexo no inox e luz na lateral são calculados com a mesma geometria, então os cantos,
+   a perspectiva e a sombra sempre combinam. Roda na placa de vídeo (WebGL2): alguns milésimos de segundo por tela. */
+// geometria da arte: cantos de verdade (o PNG pode ter vindo fotografado de lado), moldura e raio do canto
+function artGeo(m) {
+  if (m._geo) return m._geo;
+  const a = m._art, W = a.width, H = a.height, px = a.getContext('2d', {willReadFrequently: true}).getImageData(0, 0, W, H).data;
+  const al = (x, y) => px[(y * W + x) * 4 + 3];
+  // reta de cada lado, com precisão de fração de pixel, ignorando os cantos
+  const side = (N, M, get) => {   // N posições ao longo do lado, M profundidade; get(i, d) = alfa
+    const P = []; for (let i = Math.round(N * 0.18); i < N * 0.82; i++) { let d = 0; while (d < M * 0.2 && get(i, d) < 128) d++; if (d < M * 0.2) P.push([i + 0.5, d + 1 - get(i, d) / 255 - (d > 0 ? get(i, d - 1) / 255 : 0)]); }
+    if (P.length < N * 0.4) return null;
+    let use = P, b0 = 0, b1 = 0;
+    for (let k = 0; k < 4; k++) {
+      let sx = 0, sy = 0, sxx = 0, sxy = 0; const n = use.length; for (const [x, y] of use) { sx += x; sy += y; sxx += x * x; sxy += x * y; }
+      const den = n * sxx - sx * sx; if (!den) return null; b1 = (n * sxy - sx * sy) / den; b0 = (sy - b1 * sx) / n;
+      const u2 = P.filter(([x, y]) => Math.abs(y - b0 - b1 * x) < (k < 2 ? 3 : 1.5)); if (u2.length < P.length * 0.5) return null; use = u2;
+    }
+    return [b0, b1];
+  };
+  const L = side(H, W, (i, d) => al(d, i)), R = side(H, W, (i, d) => al(W - 1 - d, i)), T = side(W, H, (i, d) => al(i, d)), B = side(W, H, (i, d) => al(i, H - 1 - d));
+  let quad = [[0, 0], [W, 0], [W, H], [0, H]], warped = false;
+  if (L && R && T && B) {
+    // x = l0 + l1·y (esq.), x = W − r0 − r1·y (dir.), y = t0 + t1·x (topo), y = H − b0 − b1·x (base)
+    const cross = (x0, x1, y0, y1) => { const y = (y0 + y1 * x0) / (1 - y1 * x1); return [x0 + x1 * y, y]; };
+    const q = [cross(L[0], L[1], T[0], T[1]), cross(W - R[0], -R[1], T[0], T[1]), cross(W - R[0], -R[1], H - B[0], -B[1]), cross(L[0], L[1], H - B[0], -B[1])];
+    if (q.every((c, i) => Math.abs(c[0] - quad[i][0]) < W * 0.12 && Math.abs(c[1] - quad[i][1]) < H * 0.12)) {
+      quad = q; warped = [L[1], R[1], T[1], B[1]].some(v => Math.abs(v) > 0.0022);
+    }
+  }
+  const rw = Math.round((dist(quad[0], quad[1]) + dist(quad[3], quad[2])) / 2), rh = Math.round((dist(quad[0], quad[3]) + dist(quad[1], quad[2])) / 2);
+  // arte endireitada: frente do aparelho vista exatamente de frente
+  const rect = document.createElement('canvas'); rect.width = rw; rect.height = rh; const rg = rect.getContext('2d', {willReadFrequently: true});
+  const h = homography([[0, 0], [rw, 0], [rw, rh], [0, rh]], quad), id = rg.createImageData(rw, rh), o = id.data;
+  for (let y = 0; y < rh; y++) for (let x = 0; x < rw; x++) {
+    const [sx, sy] = hApply(h, x + 0.5, y + 0.5), fx = clamp(sx - 0.5, 0, W - 1), fy = clamp(sy - 0.5, 0, H - 1), ix = Math.min(W - 2, fx | 0), iy = Math.min(H - 2, fy | 0), ax = fx - ix, ay = fy - iy, k = (iy * W + ix) * 4, j = (y * rw + x) * 4;
+    const w0 = (1 - ax) * (1 - ay), w1 = ax * (1 - ay), w2 = (1 - ax) * ay, w3 = ax * ay, W4 = W * 4;
+    const a0 = px[k + 3] * w0, a1 = px[k + 7] * w1, a2 = px[k + W4 + 3] * w2, a3 = px[k + W4 + 7] * w3, at = a0 + a1 + a2 + a3;
+    for (let c = 0; c < 3; c++) o[j + c] = at ? (px[k + c] * a0 + px[k + 4 + c] * a1 + px[k + W4 + c] * a2 + px[k + W4 + 4 + c] * a3) / at : 0;
+    o[j + 3] = at;
+  }
+  rg.putImageData(id, 0, 0);
+  const at = (x, y) => (y * rw + x) * 4;
+  // raio do canto: distância na diagonal até o primeiro ponto opaco (d = r·(1 − 1/√2))
+  const rs = [[0, 0, 1, 1], [rw - 1, 0, -1, 1], [rw - 1, rh - 1, -1, -1], [0, rh - 1, 1, -1]].map(([x, y, dx, dy]) => { let d = 0; while (d < rw * 0.08 && o[at(x + dx * d, y + dy * d) + 3] < 128) d++; return d >= rw * 0.08 ? 0 : d / 0.2929; }).sort((p, q) => p - q);
+  const rad = (rs[1] + rs[2]) / 2 / rw;
+  // moldura: cor única num anel junto da borda; a tela acesa começa onde a cor muda
+  const e = Math.max(4, Math.round(Math.min(rw, rh) * 0.03)), ring = [];
+  for (let y = Math.round(rh * 0.15); y < rh * 0.85; y += 2) for (const x of [e, rw - 1 - e]) ring.push(at(x, y));
+  for (let x = Math.round(rw * 0.15); x < rw * 0.85; x += 2) for (const y of [e, rh - 1 - e]) ring.push(at(x, y));
+  const med = c => { const v = ring.map(i => o[i + c]).sort((p, q) => p - q); return v[v.length >> 1]; }, bz = [med(0), med(1), med(2)];
+  const diff = i => Math.max(Math.abs(o[i] - bz[0]), Math.abs(o[i + 1] - bz[1]), Math.abs(o[i + 2] - bz[2]));
+  const dev = ring.map(diff).sort((p, q) => p - q), thr = Math.max(5, dev[Math.floor(dev.length * 0.9)] * 2.5 + 2);
+  let inner = null;
+  if (dev[Math.floor(dev.length * 0.9)] < 14) {
+    const find = (N, M, get) => {
+      const cnt = new Uint32Array(M); let n = 0;
+      for (let i = Math.round(N * 0.12); i < N * 0.88; i++) { n++; let d = e; while (d < M * 0.3 && !(get(i, d) > thr && get(i, d + 1) > thr)) d++; if (d < M * 0.3) cnt[d]++; }
+      for (let d = e; d < M * 0.3; d++) if (cnt[d] + cnt[d + 1] + (cnt[d + 2] || 0) > n * 0.04) return (d + (cnt[d] > n * 0.02 ? 0 : 1)) / M;
+      return 0;
+    };
+    const v = [find(rh, rw, (i, d) => diff(at(d, i))), find(rh, rw, (i, d) => diff(at(rw - 1 - d, i))), find(rw, rh, (i, d) => diff(at(i, d))), find(rw, rh, (i, d) => diff(at(i, rh - 1 - d)))];
+    if (v.every(f => f > 0.01 && f < 0.26)) inner = v;   // esquerda, direita, topo, base (fração do lado)
+  }
+  const neutral = Math.max(...bz) - Math.min(...bz) < 26;
+  return (m._geo = {rect, rw, rh, quad, warped, rad, inner, shell: neutral ? bz : shellColor(m)});
+}
+/* A imagem foi fotografada de lado (perspectiva embutida)? Então a proporção DELA está errada e a do modelo está certa.
+   Confere pela tela acesa: com as medidas do modelo ela precisa ficar mais perto de 16:9 (padrão de fábrica). */
+function trustModelSize(m, W, H) {
+  if (m.kind !== 'tela' || modelDepth(m, m.tilt) <= 0) return false;
+  const g = artGeo(m); if (!g.inner) return g.warped;
+  const iw = 1 - g.inner[0] - g.inner[1], ih = 1 - g.inner[2] - g.inner[3], err = r => Math.min(Math.abs(Math.log(r / (16 / 9))), Math.abs(Math.log(r / (9 / 16))));
+  const eM = err(W * iw / (H * ih)), eA = err(g.rw * iw / (g.rh * ih)); return eM < 0.07 && eM < eA;
+}
+/* Moldura em cm [esq., dir., topo, base] e raio do canto. Ordem: a que a pessoa digitou no modelo; a do aparelho de
+   verdade, quando é um que já medimos em foto de instalação (residencial 31,5 × 51,5); senão a da própria imagem. */
+const knownDev = (W, H) => KNOWN_DEV.find(d => Math.abs(d.W - W) < 0.6 && Math.abs(d.H - H) < 0.6);
+const KNOWN_DEV = [{W: 31.5, H: 51.5, bez: [1.8, 1.8, 1.5, 1.5], rad: 0.8, depth: 2.2}];
+function bezelOf(m) {
+  const g = artGeo(m), [W, H] = fitDims(m), I = g.inner; if (!I) return null;
+  if (m.bez > 0) { const b = Math.min(m.bez, W * 0.3, H * 0.3); return [b, b, b, b]; }
+  const k = knownDev(W, H); if (k) return k.bez;
+  return [I[0] * W, I[1] * W, I[2] * H, I[3] * H];
+}
+const radiusOf = (m, W, H) => { const k = knownDev(W, H); return k ? k.rad : artGeo(m).rad * W; };
+// brilho da tela acesa na foto: a tela tem luz própria. Em lugar escuro a câmera abre e ela sai bem clara; em lugar claro, um pouco menos
+function deviceBright(p) { return clamp(1.0 - 0.14 * photoMeanL(p) / 255, 0.86, 0.98); }
+const autoBrightOf = (p, s, c) => getModel(s.model).kind === 'tela' && screenDepth(s) > 0 && !D3.dead ? deviceBright(p) : autoBright(p, c);
+// posição da câmera em relação à parede do item: [x, y, afastamento] em cm
+function eyeOf(p, w) {
+  const c = p.calib.cam;
+  if (isPlaneW(w)) { const pl = planeOf(p, w); if (pl) { const d = r => -(r[0] * pl.t[0] + r[1] * pl.t[1] + r[2] * pl.t[2]); return [d(pl.r1), d(pl.r2), d(pl.r3)]; } }
+  if (w === 'side' && c.Xs != null) return [c.Zb, -c.oy, Math.abs(c.Xs)];
+  return [...toPlane(p, [c.cx, c.cy]), c.Zb];
+}
+// nitidez da foto: desfoque (em pixels) das bordas mais nítidas. A tela recebe o mesmo, senão fica "recortada"
+function photoSigma(p) {
+  if (p._sig != null) return p._sig;
+  let sig = 0.6;
+  try {
+    const S = 256, cv2 = document.createElement('canvas'); cv2.width = cv2.height = S; const g = cv2.getContext('2d', {willReadFrequently: true}), rt = [];
+    for (const [fx, fy] of [[0.3, 0.3], [0.7, 0.3], [0.5, 0.5], [0.3, 0.7], [0.7, 0.7]]) {
+      g.drawImage(p.img, clamp(Math.round(p.w * fx - S / 2), 0, Math.max(0, p.w - S)), clamp(Math.round(p.h * fy - S / 2), 0, Math.max(0, p.h - S)), S, S, 0, 0, S, S);
+      const d = g.getImageData(0, 0, S, S).data, L = new Float32Array(S * S); for (let i = 0; i < S * S; i++) L[i] = 0.2126 * d[i * 4] + 0.7152 * d[i * 4 + 1] + 0.0722 * d[i * 4 + 2];
+      for (let y = 5; y < S - 5; y++) for (let x = 5; x < S - 5; x++) { const i = y * S + x, g4 = Math.abs(L[i + 4] - L[i - 4]), v4 = Math.abs(L[i + 4 * S] - L[i - 4 * S]); if (g4 > 45 && g4 > v4) rt.push(Math.abs(L[i + 1] - L[i - 1]) / g4); else if (v4 > 45) rt.push(Math.abs(L[i + S] - L[i - S]) / v4); }
+    }
+    if (rt.length > 60) {
+      rt.sort((a, b) => a - b); const r = rt[Math.floor(rt.length * 0.93)], erf = x => { const t = 1 / (1 + 0.3275911 * x); return 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x); };
+      sig = 0.35; while (sig < 2.2 && erf(1 / (1.4142 * sig)) / erf(4 / (1.4142 * sig)) > r) sig += 0.05;
+    }
+  } catch (e) {}
+  return (p._sig = sig);
+}
+// cores do ambiente em volta do aparelho (em luz linear), tiradas da própria foto
+const toLin = v => Math.pow(clamp(v, 0, 255) / 255, 2.2);
+function ambientOf(p, c) {
+  const s = p.small, W = s.width, H = s.height, d = smallPx(p), k = W / p.w;
+  const mean = (x0, x1, y0, y1, top, skip) => {
+    x0 = clamp(Math.floor(x0), 0, W - 1); x1 = clamp(Math.ceil(x1), x0 + 1, W); y0 = clamp(Math.floor(y0), 0, H - 1); y1 = clamp(Math.ceil(y1), y0 + 1, H);
+    const A = []; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { if (skip && x > skip[0] && x < skip[1] && y > skip[2] && y < skip[3]) continue; const i = (y * W + x) * 4; A.push([0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2], toLin(d[i]), toLin(d[i + 1]), toLin(d[i + 2])]); }
+    if (!A.length) return [0.2, 0.2, 0.2]; if (top) A.sort((a, b) => b[0] - a[0]).splice(Math.max(1, Math.floor(A.length * top)));
+    return [1, 2, 3].map(j => A.reduce((t, q) => t + q[j], 0) / A.length);
+  };
+  const xs = c.map(q => q[0] * k), ys = c.map(q => q[1] * k), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), e = Math.max(3, (x1 - x0) * 0.3);
+  return {up: mean(0, W, 0, H * 0.3, 0.35), dn: mean(0, W, H * 0.75, H), l: mean(0, W * 0.2, 0, H), r: mean(W * 0.8, W, 0, H), f: mean(0, W, 0, H), wall: mean(x0 - e, x1 + e, y0 - e, y1 + e, 0, [x0, x1, y0, y1]), key: mean(0, W, 0, H, 0.02)};
+}
+const D3 = {gl: null, dead: false, tex: new WeakMap(), env: null};
+const D3_FS = `#version 300 es
+precision highp float; precision highp int; out vec4 o;
+uniform int uMode, uN, uSS; uniform vec2 uOff, uGS; uniform float uPx;
+uniform mat3 uHi; uniform vec4 uVw; uniform vec3 uVw2, uE; uniform vec2 uC, uYaw;
+uniform vec3 uO0, uU, uV, uNn, uHalf; uniform float uRc, uRe;
+uniform vec4 uBez, uIn; uniform sampler2D uTex, uEnv; uniform vec3 uShell, uKey;
+uniform vec3 eUp, eDn, eL, eR, eF, eW, eK; uniform float uBr, uGloss, uDens, uSoft, uMirror, uNoise, uLodB; uniform vec3 uLift, uTint;
+float h21(vec2 p){ vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+vec2 wallPt(vec2 q){ if (uVw.w > .5) { float h = (q.y - uVw.y) / (uVw.x - uVw.z * q.y); q.y = uVw2.z + uVw2.y * (uVw2.x - h); } vec3 r = uHi * vec3(q, 1.); return r.xy / r.z; }
+vec3 rcv(vec3 p){ p.xy -= uC; return vec3(uYaw.x * p.x + uYaw.y * p.z, p.y, -uYaw.y * p.x + uYaw.x * p.z); }
+vec3 locD(vec3 d){ return vec3(dot(d, uU), dot(d, uV), dot(d, uNn)); }
+float sd2(vec2 p){ vec2 q = abs(p) - uHalf.xy + uRc; return min(max(q.x, q.y), 0.) + length(max(q, 0.)) - uRc; }
+float sdDev(vec3 p){ vec2 w = vec2(sd2(p.xy), abs(p.z - uHalf.z * .5) - uHalf.z * .5) + uRe; return min(max(w.x, w.y), 0.) + length(max(w, 0.)) - uRe; }
+float trace(vec3 ro, vec3 rd, int steps, float eps){
+  rd += vec3(1e-6); vec3 hf = vec3(uHalf.xy, uHalf.z * .5) + .01, m = 1. / rd, n = m * (ro - vec3(0., 0., uHalf.z * .5)), k = abs(m) * hf, a = -n - k, b = -n + k;
+  float tn = max(max(a.x, a.y), a.z), tf = min(min(b.x, b.y), b.z); if (tn > tf || tf < 0.) return -1.;
+  float t = max(tn, 0.); for (int i = 0; i < steps; i++) { float d = sdDev(ro + rd * t); if (d < eps) return t; t += d; if (t > tf) return -1.; } return -1.;
+}
+vec3 env(vec3 d){ vec3 w = d * d, c = w.x * (d.x > 0. ? eR : eL) + w.y * mix(eDn, eUp, smoothstep(.5, -.5, d.y)) + w.z * eF; return mix(c, eW, smoothstep(.1, -.35, d.z)); }
+vec3 wldD(vec3 l){ return l.x * uU + l.y * uV + l.z * uNn; }
+vec3 shade(vec3 ro, vec3 rd, float t){
+  vec3 p = ro + rd * t; vec2 e = vec2(.004, 0.);
+  vec3 n = normalize(vec3(sdDev(p + e.xyy) - sdDev(p - e.xyy), sdDev(p + e.yxy) - sdDev(p - e.yxy), sdDev(p + e.yyx) - sdDev(p - e.yyx)));
+  float nv = clamp(dot(n, -rd), 0., 1.), fr = pow(1. - nv, 5.); vec3 R = wldD(reflect(rd, n)), Nw = wldD(n), col;
+  if (n.z > .985 && p.z > uHalf.z - .02) {
+    // frente de vidro: moldura preta por baixo, tela acesa no meio, um reflexo só por cima de tudo
+    vec2 q = vec2(p.x + uHalf.x, p.y + uHalf.y), a = vec2(uBez.x, uBez.z), b = 2. * uHalf.xy - vec2(uBez.y, uBez.w), f = (q - a) / (b - a);
+    vec3 bz = uShell * (.12 + .5 * env(vec3(0., 0., 1.)));
+    vec2 uv = mix(vec2(uIn.x, uIn.z), vec2(1. - uIn.y, 1. - uIn.w), f); vec4 tx = texture(uTex, uv, uLodB);
+    bool on = f.x >= 0. && f.x <= 1. && f.y >= 0. && f.y <= 1.;
+    vec2 fo = max(max(-f, f - 1.) * (b - a), 0.); vec3 gl = textureLod(uTex, clamp(uv, vec2(uIn.x, uIn.z), vec2(1. - uIn.y, 1. - uIn.w)), 4.5).rgb * uBr * uTint;
+    col = on ? mix(bz, tx.rgb * uBr * uTint + .012 * gl, smoothstep(.2, .9, tx.a)) : bz + gl * .012 * exp(-length(fo) * 2.2);
+    vec2 ev = clamp(vec2(.5 - R.x * .55, .42 + R.y * .5) + vec2(-.18, .22) * (q / uHalf.xy - 1.), .02, .98);
+    vec3 room = mix(eF, textureLod(uEnv, ev, 4.5).rgb, .75);
+    room = mix(room, eUp * 2.6, smoothstep(.28, .8, -R.y / max(R.z, .1)) * (.8 + .2 * smoothstep(-.6, .6, p.x / uHalf.x - p.y / uHalf.y * .4)));   // teto refletido na parte de cima do vidro
+    float sheen = .7 + .6 * smoothstep(1.6, -.4, q.y / uHalf.y + .35 * (q.x / uHalf.x - 1.));
+    float ed = -sd2(p.xy); // aro fino da carcaça em volta do vidro, com o friso escuro entre os dois
+    col = mix(col, (uShell + .006) * (.3 + .9 * env(vec3(0., -.5, .85))), smoothstep(.24, .2, ed)); col *= 1. - .75 * smoothstep(.05, .0, abs(ed - .25));
+    col += room * (.0085 + .6 * fr) * sheen * uGloss * (1. - .8 * clamp(dot(col, vec3(.33)) * 2., 0., 1.));
+  } else {
+    // lateral e chanfro: plástico/metal acetinado, pega a luz de cima e a cor da parede em volta
+    float ao = mix(.4, 1., smoothstep(0., uHalf.z, p.z)), sp = .022 + .3 * fr, hl = pow(max(dot(R, normalize(vec3(uKey.xy, .5))), 0.), 14.);
+    col = (uShell + .004) * env(Nw) * ao + env(R) * sp * ao * .7 + eK * hl * .045 * ao;
+  }
+  return col;
+}
+void main(){
+  vec2 fc = vec2(gl_FragCoord.x, uGS.y - gl_FragCoord.y); vec3 ro = rcv(uE);
+  if (uMode == 0) {
+    // o que o aparelho tira de luz da parede: ambiente (contato), luz principal (sombra curta) e reflexo no inox
+    vec3 rd = rcv(vec3(wallPt(uOff + fc * uPx), 0.)) - ro, q = ro - rd * (ro.z / rd.z) + vec3(0., 0., .02), vd = normalize(rd), ql = locD(q - uO0);
+    float ig = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))), ao = 0., ky = 0., mr = 0., N = float(uN); vec3 L = normalize(uKey);
+    for (int i = 0; i < uN; i++) {
+      vec2 u = fract(vec2(.7548776662, .5698402909) * float(i + 1) + vec2(ig, fract(ig * 7.31 + .37))); float ph = 6.2831853 * u.x, r = sqrt(u.y); vec2 dk = r * vec2(cos(ph), sin(ph));
+      if (trace(ql, locD(vec3(dk, sqrt(max(1e-4, 1. - u.y)))), 14, .03) >= 0.) ao += 1.;
+      if (trace(ql, locD(normalize(L + vec3(dk, 0.) * uSoft)), 14, .03) >= 0.) ky += 1.;
+      if (uMirror > .02 && trace(ql, locD(normalize(vec3(vd.xy, -vd.z) + vec3(dk.x * .05, dk.y * .3, 0.))), 14, .03) >= 0.) mr += 1.;
+    }
+    float T = (1. - uDens * (.66 * ao + .62 * ky) / N * (1. - .65 * uMirror)) * (1. - .75 * uMirror * mr / N);
+    o = vec4(vec3(pow(clamp(T, .03, 1.), 1. / 2.2)), 1.); return;
+  }
+  vec3 acc = vec3(0.); float al = 0.;
+  for (int j = 0; j < uSS; j++) for (int i = 0; i < uSS; i++) {
+    vec2 s = (vec2(i, j) + .5) / float(uSS) - .5; vec3 rd = normalize(rcv(vec3(wallPt(uOff + (fc + s) * uPx), 0.)) - ro);
+    vec3 lo = locD(ro - uO0), ld = locD(rd); float t = trace(lo, ld, 48, .002); if (t < 0.) continue;
+    vec3 c = shade(lo, ld, t); c = uLift + c * (1. - uLift); acc += pow(clamp(c, 0., 1.), vec3(1. / 2.2)); al += 1.;
+  }
+  if (al < .5) { o = vec4(0.); return; }
+  float n = float(uSS * uSS); vec3 c = acc / al; vec2 gp = floor(uOff + fc);
+  float gr = (h21(gp) + h21(gp + 71.7) - 1.) * uNoise / 255. * (.45 + .55 * smoothstep(0., .4, dot(c, vec3(.33)))); c = clamp(c + gr, 0., 1.); al /= n;
+  o = vec4(c * al, al);
+}`;
+function d3Init() {
+  if (D3.gl || D3.dead) return D3.gl;
+  try {
+    const c = document.createElement('canvas'), gl = c.getContext('webgl2', {alpha: true, premultipliedAlpha: true, antialias: false, powerPreference: 'high-performance'}); if (!gl) throw 0;
+    const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+    const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, '#version 300 es\nvoid main(){ vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2. - 1., 0., 1.); }')); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, D3_FS));
+    gl.linkProgram(pr); if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
+    gl.useProgram(pr); gl.bindVertexArray(gl.createVertexArray()); gl.disable(gl.BLEND);
+    const loc = {}; for (let i = 0, n = gl.getProgramParameter(pr, gl.ACTIVE_UNIFORMS); i < n; i++) { const nm = gl.getActiveUniform(pr, i).name; loc[nm] = gl.getUniformLocation(pr, nm); }
+    c.addEventListener('webglcontextlost', e => { e.preventDefault(); D3.gl = null; D3.tex = new WeakMap(); D3.env = null; });
+    D3.cv = c; D3.loc = loc; { const e = gl.getExtension('WEBGL_debug_renderer_info'); D3.slow = /swiftshader|basic render|llvmpipe/i.test(e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : ''); } D3.max = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), 4096); D3.ani = gl.getExtension('EXT_texture_filter_anisotropic'); D3.gl = gl;
+  } catch (e) { D3.dead = true; console.warn('3D indisponível, usando o desenho simples', e); }
+  return D3.gl;
+}
+function d3Tex(src) {
+  const gl = D3.gl, t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, gl.RGBA, gl.UNSIGNED_BYTE, src); gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  if (D3.ani) gl.texParameterf(gl.TEXTURE_2D, D3.ani.TEXTURE_MAX_ANISOTROPY_EXT, 8);
+  return t;
+}
+// desenha o aparelho 3D na foto. Devolve false se a placa de vídeo não estiver disponível (cai no desenho antigo)
+function drawDevice3D(g, p, s, dev, quick) {
+  const gl = d3Init(); if (!gl || gl.isContextLost()) return false;
+  const m = getModel(s.model), geo = artGeo(m), u = D3.loc, cal = getCalib(p), w = wallOf(s), E = eyeOf(p, w); if (!cal || !(E[2] > dev.D * 1.5)) return false;
+  const hp = hPlane(p, s), all = [...dev.front, ...dev.back], kpx = Math.max(dist(dev.front[0], dev.front[1]), dist(dev.front[3], dev.front[2])) / Math.max(1, s.W);
+  const pad = Math.ceil((dev.D * 3.2 + dev.out * 2 + 3) * kpx * Math.max(1, s.shadowDist ?? 1)), xs = all.map(q => q[0]), ys = all.map(q => q[1]);
+  const x0 = Math.max(0, Math.floor(Math.min(...xs)) - pad), x1 = Math.min(p.w, Math.ceil(Math.max(...xs)) + pad), y0 = Math.max(0, Math.floor(Math.min(...ys)) - pad), y1 = Math.min(p.h, Math.ceil(Math.max(...ys)) + pad), bw = x1 - x0, bh = y1 - y0;
+  if (bw <= 0 || bh <= 0) return true;
+  // a sombra é macia: pode ser calculada menor; o aparelho sai no tamanho da foto
+  const size = mp => { const px = Math.max(1, bw / D3.max, bh / D3.max, Math.sqrt(bw * bh / mp)), gw = Math.max(1, Math.round(bw / px)), gh = Math.max(1, Math.round(bh / px)); if (D3.cv.width !== gw || D3.cv.height !== gh) { D3.cv.width = gw; D3.cv.height = gh; } gl.viewport(0, 0, gw, gh); gl.uniform2f(u.uGS, gw, gh); gl.uniform1f(u.uPx, bw / gw); };
+  const c = screenCorners(p, s), am = quick && p._am3 ? p._am3 : (p._am3 = ambientOf(p, c)), tone = photoTone(p, c), br = s.bright == null ? deviceBright(p) : s.bright;
+  if (!D3.tex.has(geo)) D3.tex.set(geo, d3Tex(geo.rect)); if (!D3.env || D3.env.p !== p) { if (D3.env) gl.deleteTexture(D3.env.t); D3.env = {p, t: d3Tex(p.small)}; }
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, D3.tex.get(geo)); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, D3.env.t); gl.uniform1i(u.uTex, 0); gl.uniform1i(u.uEnv, 1);
+  const f1 = (n, v) => gl.uniform1f(u[n], v), v2 = (n, a) => gl.uniform2f(u[n], ...a), v3 = (n, a) => gl.uniform3f(u[n], ...a), v4 = (n, a) => gl.uniform4f(u[n], ...a), i1 = (n, v) => gl.uniform1i(u[n], v);
+  v2('uOff', [x0, y0]); gl.uniformMatrix3fv(u.uHi, true, cal.Hi);
+  const vw = cal.cw && cal.cw.vwarp; v4('uVw', vw ? [vw.al, vw.be, vw.ga, 1] : [0, 0, 0, 0]); v3('uVw2', vw ? [vw.Yf, vw.sy, vw.Ay] : [0, 1, 0]);
+  // posição e eixos do aparelho (mesma conta de screenDevice)
+  const th = (s.tilt || 0) * Math.PI / 180, sn = Math.sin(th), cs = Math.cos(th), ph = screenYaw(s) * Math.PI / 180, rl = screenRoll(s) * Math.PI / 180, sr = Math.sin(rl), cr = Math.cos(rl);
+  const Yc = s.y + hp * Math.abs(cs) / 2; v3('uE', E); v2('uC', [s.x + s.W / 2, Yc]); v2('uYaw', [Math.cos(ph), Math.sin(ph)]);
+  v3('uO0', [0, 0, dev.o0]); v3('uU', [cr, sr * cs, -sr * sn]); v3('uV', [-sr, cr * cs, -cr * sn]); v3('uNn', [0, sn, cs]); v3('uHalf', [s.W / 2, hp / 2, dev.D]);
+  const rc = clamp(radiusOf(m, ...fitDims(m)), 0.15, Math.min(s.W, hp) * 0.2), re = clamp(dev.D * 0.07, 0.06, Math.min(0.18, rc * 0.8)); f1('uRc', rc); f1('uRe', re);
+  // a moldura mantém a medida do modelo (em cm) mesmo se a tela for esticada à mão
+  const I = geo.inner; v4('uBez', bezelOf(m) || [0, 0, 0, 0]); v4('uIn', I || [0, 0, 0, 0]);
+  const gk = s.gloss / 0.35; v3('uShell', geo.shell.map(v => Math.min(toLin(v), 0.75))); f1('uBr', Math.pow(br, 2.2) * 1.04); f1('uGloss', gk); v3('uTint', [0.955, 1, 1.035]); f1('uLodB', -0.35);
+  v3('eUp', am.up); v3('eDn', am.dn); v3('eL', am.l); v3('eR', am.r); v3('eF', am.f); v3('eW', am.wall); v3('eK', am.key);
+  v3('uLift', tone.lift.map(v => toLin(Math.min(v * 0.2, 6)))); f1('uNoise', (s.noise == null || s.noise === 3 ? tone.noise * 0.8 : s.noise));
+  const la = lightAngle(p) * Math.PI / 180, sd = s.shadowDist ?? 1; v3('uKey', [Math.cos(la) * 1.4 * sd, -Math.sin(la) * 1.4 * sd, 0.75]); f1('uSoft', 0.25 + 0.4 * (s.shadowSoft ?? 1));
+  f1('uDens', clamp((s.shadow ?? 0.7) / 0.7, 0, 1.4)); f1('uMirror', clamp(wallReflOf(p, s, c), 0, 1));
+  if (s.shadow > 0) {
+    size(quick ? 1e5 : D3.slow ? 1.5e5 : 6e5); i1('uMode', 0); i1('uN', quick ? 10 : D3.slow ? 24 : 72); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    g.save(); g.globalCompositeOperation = 'multiply'; if (!quick) g.filter = `blur(${clamp(kpx * 0.12, 0.6, 2.5).toFixed(2)}px)`; g.drawImage(D3.cv, x0, y0, bw, bh); g.restore();
+  }
+  size(quick ? 8e5 : D3.slow ? 1.5e6 : 9e6); i1('uMode', 1); i1('uSS', quick ? 2 : D3.slow ? 3 : 4); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  g.save(); g.imageSmoothingQuality = 'high'; if (!quick) { const b = Math.min(0.7, Math.sqrt(Math.max(0, photoSigma(p) ** 2 - 0.16)) * 0.75); if (b > 0.15) g.filter = `blur(${b.toFixed(2)}px)`; } g.drawImage(D3.cv, x0, y0, bw, bh); g.restore();
+  return true;
+}
 function drawScreen(g, p, s, quick) {
   syncDims(p, s);
+  { const d0 = getModel(s.model).kind === 'tela' && p.calib && p.calib.cam ? screenDevice(p, s) : null; if (d0 && d0.D > 0 && drawDevice3D(g, p, s, d0, quick)) return; }   // aparelho 3D
   let c = screenCorners(p, s);
   if (quick) { g.beginPath(); c.forEach((q, i) => i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])); g.closePath(); g.fillStyle = 'rgba(20,20,22,.85)'; g.fill(); g.strokeStyle = '#f7931e'; g.lineWidth = Math.max(1, p.w * 0.002); g.stroke(); return; }
   const hpx = Math.max(dist(c[0], c[3]), dist(c[1], c[2])), wpx = Math.max(dist(c[0], c[1]), dist(c[3], c[2]));
@@ -2472,7 +2735,7 @@ async function openProject(file) {
   if (j.app !== 'simulador-telas') throw new Error('arquivo inválido');
   for (const [id, m] of Object.entries(j.models || {})) {
     if (models.some(x => x.id === id)) continue;
-    const nm = {id, name: m.name, kind: m.kind, W: m.W, H: m.H, base: m.base, tilt: m.tilt, blob: m.data ? await dataURLToBlob(m.data) : null};
+    const nm = {id, name: m.name, kind: m.kind, W: m.W, H: m.H, base: m.base, tilt: m.tilt, depth: m.depth ?? null, bez: m.bez ?? null, blob: m.data ? await dataURLToBlob(m.data) : null};
     await loadModelArt(nm); models.push(nm);
   }
   saveModels();
@@ -2483,13 +2746,20 @@ async function openProject(file) {
   if (p.calib && p.calib.wl) { if (p.calib.pts) changeCalib(p, () => {}); else rebuildCalib(p); }   // arquivo de versão antiga: refaz a escala atual mantendo tudo no mesmo lugar da foto
   return p;
 }
+// foto pequena (WhatsApp manda com 1200 px): amplia ao abrir, para a tela simulada sair nítida e não pixelada
+async function enlargePhoto(img, f) {
+  const w = img.naturalWidth, h = img.naturalHeight, k = Math.min(2, 2400 / Math.max(w, h)); if (k < 1.15 || Math.max(w, h) < 500) return null;
+  const c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+  const g = c.getContext('2d'); g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, c.width, c.height);
+  const b = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.95)); return b ? new File([b], f.name, {type: 'image/jpeg'}) : null;
+}
 async function loadFiles(files) {
   let first = null;
   for (const f of [...files]) {
     try {
       let p;
       if (/\.(simtela|json)$/i.test(f.name)) p = await openProject(f);
-      else if (f.type.startsWith('image/')) p = addPhoto(await loadImg(URL.createObjectURL(f)), f.name, f);
+      else if (f.type.startsWith('image/')) { const im = await loadImg(URL.createObjectURL(f)), big = await enlargePhoto(im, f); p = big ? addPhoto(await loadImg(URL.createObjectURL(big)), f.name, big) : addPhoto(im, f.name, f); if (big) readF35(f).then(v => { if (!v) return; p.f35 = v; if (p.calib && p.calib.wl) { rebuildCalib(p); if (p === cur) { render(); refreshUI(); } } }); }
       else { try { p = await openProject(f); } catch (e) { p = addPhoto(await loadImg(URL.createObjectURL(f)), f.name, f); } }
       if (p && !first) first = p;
     } catch (e) { flash(`Não foi possível abrir "${f.name}".`); }
@@ -3438,7 +3708,7 @@ function refreshUI() {
     $('#sDist').value = so.shadowDist ?? 1; $('#sDistVal').textContent = cm(so.shadowDist ?? 1);
     $('#sSoft').value = so.shadowSoft ?? 1; $('#sSoftVal').textContent = cm(so.shadowSoft ?? 1);
     $('#sAuto').checked = so.bright == null; $('#sBright').disabled = so.bright == null;
-    $('#sBright').value = so.bright == null ? autoBright(cur, screenCorners(cur, so)) : so.bright;
+    $('#sBright').value = so.bright == null ? autoBrightOf(cur, so, screenCorners(cur, so)) : so.bright;
     $('#sGloss').value = so.gloss; $('#sNoise').value = so.noise; $('#sGlow').value = so.glow ?? 0.5;
     { const wv = wallReflOf(cur, so, screenCorners(cur, so)); $('#sWall').value = wv; $('#sWallVal').textContent = so.wallRefl == null ? 'auto' : Math.round(wv * 100) + '%'; $('#bWallAuto').classList.toggle('hide', so.wallRefl == null); }
     $('#lAuto').checked = cur.lightAuto !== false; drawDial();
@@ -3801,13 +4071,16 @@ function refreshDlg() {
   if (ae !== $('#mName')) $('#mName').value = m.name; $('#mKind').value = m.kind;
   if (ae !== $('#mW')) $('#mW').value = m.W; if (ae !== $('#mH')) $('#mH').value = m.H ?? '';
   if (ae !== $('#mBase')) $('#mBase').value = m.base ?? ''; if (ae !== $('#mTilt')) $('#mTilt').value = m.tilt || 0;
-  if (ae !== $('#mDepth')) $('#mDepth').value = m.depth ?? ''; $('#mDepthRow').classList.toggle('hide', m.kind !== 'tela'); $('#mDepth').placeholder = (m.tilt || 0) > 0.5 ? '0' : '3';
-  const pv = $('#mPrev'), g = pv.getContext('2d'), a = m._art, k = Math.min(pv.width / a.width, pv.height / a.height) * 0.92;
+  if (ae !== $('#mDepth')) $('#mDepth').value = m.depth ?? ''; $('#mDepthRow').classList.toggle('hide', m.kind !== 'tela'); $('#mDepth').placeholder = String(modelDepth({...m, depth: null}, m.tilt)).replace('.', ',');
+  $('#mBezRow').classList.toggle('hide', m.kind !== 'tela' || modelDepth(m, m.tilt) <= 0 || !artGeo(m).inner); if (ae !== $('#mBez')) $('#mBez').value = m.bez > 0 ? m.bez : ''; { const bz = $('#mBezRow').classList.contains('hide') ? null : bezelOf({...m, bez: null}); const q = v => String(Math.round(v * 10) / 10).replace('.', ','); $('#mBezHelp').textContent = 'largura da borda preta, igual nos quatro lados' + (bz ? ` (vazio = ${q((bz[0] + bz[1]) / 2)} cm nos lados e ${q((bz[2] + bz[3]) / 2)} cm em cima e embaixo)` : ''); }
+  const straight = m.kind === 'tela' && modelDepth(m, m.tilt) > 0 && artGeo(m).warped, trust = trustModelSize(m, m.W, modelH(m));
+  const pv = $('#mPrev'), g = pv.getContext('2d'), a = straight ? m._geo.rect : m._art, k = Math.min(pv.width / a.width, pv.height / a.height) * 0.92;
   g.clearRect(0, 0, pv.width, pv.height); g.drawImage(a, (pv.width - a.width * k) / 2, (pv.height - a.height * k) / 2, a.width * k, a.height * k);
   $('#mImgInfo').textContent = m.blob ? `${a.width} × ${a.height} px` : 'sem imagem (provisória)';
   const ar = a.width / a.height, r = m.W / modelH(m), differ = Math.abs(r - ar) / ar > 0.012;
   $('#mInfo').textContent = !m.H ? `Altura automática pela imagem: ${cm(modelH(m))} cm.`
     : !differ ? 'A imagem e as medidas têm o mesmo formato.'
+    : trust ? 'A imagem veio fotografada um pouco de lado: ela é endireitada e a tela sai nas medidas do modelo.'
     : m.kind === 'tela' ? ((fd => fd[0] === m.W && fd[1] === modelH(m) ? 'A imagem tem formato diferente das medidas: só o fundo liso dela cresce; textos, logo e borda ficam exatamente como na imagem.' : `A imagem tem formato diferente das medidas e não tem fundo liso para ajustar: a tela segue a imagem como ela é (borda e conteúdo iguais), com ${cm(fd[0])} × ${cm(fd[1])} cm. Para usar ${cm(m.W)} × ${cm(modelH(m))}, a imagem precisa ter esse formato.`)(fitDims(m)))
     : 'A imagem tem formato diferente das medidas e será esticada. Deixe a altura vazia para seguir a imagem.';
   $('#mDel').classList.toggle('hide', models.length <= 1);
@@ -3825,6 +4098,7 @@ $('#mW').addEventListener('change', () => { const v = +$('#mW').value; if (v > 0
 $('#mH').addEventListener('change', () => { const v = $('#mH').value; dlgModel.H = v === '' || !(+v > 0) ? null : +v; reArt(); });
 $('#mBase').addEventListener('change', () => { const v = $('#mBase').value; dlgModel.base = v === '' ? null : +v; modelChanged(); });
 $('#mTilt').addEventListener('change', () => { dlgModel.tilt = clamp(+$('#mTilt').value || 0, 0, 25); modelChanged(); });
+$('#mBez').addEventListener('change', () => { const v = parseFloat(String($('#mBez').value).replace(',', '.')); dlgModel.bez = v > 0 ? clamp(v, 0.1, 15) : null; modelChanged(); });
 $('#mDepth').addEventListener('change', () => { const v = $('#mDepth').value; dlgModel.depth = v === '' ? null : clamp(+v || 0, 0, 30); modelChanged(); });
 $('#mImg').onclick = () => $('#mFile').click();
 $('#mFile').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; dlgModel.blob = f; await loadModelArt(dlgModel); modelChanged(); };
@@ -3857,7 +4131,7 @@ function download(blob, name) {
 }
 async function projectBlob(p) {
   const ms = {};
-  for (const id of new Set(screensOf(p).map(i => i.model))) { const m = getModel(id); ms[id] = {name: m.name, kind: m.kind, W: m.W, H: m.H, base: m.base, tilt: m.tilt, data: m.blob ? await blobToDataURL(m.blob) : null}; }
+  for (const id of new Set(screensOf(p).map(i => i.model))) { const m = getModel(id); ms[id] = {name: m.name, kind: m.kind, W: m.W, H: m.H, base: m.base, tilt: m.tilt, depth: m.depth, bez: m.bez, data: m.blob ? await blobToDataURL(m.blob) : null}; }
   const photo = p.blob ? await blobToDataURL(p.blob) : (() => { const c = document.createElement('canvas'); c.width = p.w; c.height = p.h; c.getContext('2d').drawImage(p.img, 0, 0); return c.toDataURL('image/jpeg', 0.95); })();
   const used = {rack: p.items.some(i => i.type === 'box' && i.kind === 'rack'), cond: p.items.some(i => (i.type === 'box' && i.kind === 'condulete') || (i.type === 'pipe' && pipeBend(i) === 'condulete')),
     curva: p.items.some(i => i.type === 'pipe' && i.kind === 'curva'), pipe: p.items.some(i => i.type === 'pipe'), can: p.items.some(i => i.type === 'can')}, parts = {};
