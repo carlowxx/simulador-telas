@@ -27,7 +27,13 @@ header{display:flex;align-items:center;gap:10px;height:58px;padding:0 12px 0 14p
 .logo .i{width:18px;height:18px;stroke-width:2.2}
 .brand .small{font-weight:500}
 .condo{display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:0 10px;height:38px;flex:none;color:var(--muted)}
-.condo input{background:none;border:0;outline:0;width:210px;color:var(--text)}
+.condo input{background:none;border:0;outline:0;width:180px;color:var(--text)}
+.condo input::-webkit-calendar-picker-indicator{display:none!important}
+.pjbtn{flex:none;padding:4px 9px;border-radius:6px;font-size:12px;color:var(--text);background:rgba(255,255,255,.07)}
+.pjbtn:hover{background:var(--acc);color:#fff}
+.pjrec{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.pjrec button{padding:5px 11px;border-radius:99px;font-size:12.5px;border:1px solid var(--line);color:var(--muted);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pjrec button:hover,.pjrec button.on{border-color:var(--acc);color:var(--text)}
 .condo:focus-within{border-color:var(--acc);color:var(--acc)}
 .strip{display:flex;gap:8px;overflow-x:auto;flex:1;align-items:center;height:100%;padding:0 4px;scrollbar-width:none}
 .strip::-webkit-scrollbar{display:none}
@@ -314,7 +320,7 @@ details.fold[open]{padding-bottom:10px}
 <body>
 <header>
   <div class="brand"><span class="logo" data-i="tela"></span>Simulador de Telas <span class="small" id="ver"></span></div>
-  <label class="condo" title="Projeto: os arquivos vão para Imagens\Simulações\(nome do projeto)"><span data-i="folder" data-s="1"></span><input id="condo" placeholder="Nome do projeto (pasta)"></label>
+  <label class="condo" title="Projeto: os arquivos vão para Imagens\Simulações\(nome do projeto)"><span data-i="folder" data-s="1"></span><input id="condo" placeholder="Nome do projeto (pasta)" list="projList" maxlength="80" spellcheck="false"><button type="button" class="pjbtn" id="bProj" title="Trocar de projeto (pasta)">Trocar</button></label><datalist id="projList"></datalist>
   <div class="stripWrap" id="stripWrap"><button class="sarr" id="stripL" title="Fotos anteriores">‹</button><div class="strip" id="photos"></div><button class="sarr" id="stripR" title="Mais fotos">›</button></div>
   <button class="icon hide" id="bCloseAll" title="Fechar todas as fotos" data-i="trash"></button>
   <button class="add" id="bOpen" title="Abrir fotos ou arquivos editáveis (.simtela)" data-i="images" data-s="1">Abrir</button>
@@ -563,9 +569,10 @@ details.fold[open]{padding-bottom:10px}
 </dialog>
 
 <dialog id="dlgProj">
-  <h2>Qual é o projeto?</h2>
-  <p class="small" style="margin:-6px 0 12px;font-size:13px">O nome vira a pasta onde tudo é salvo: <b style="color:var(--text)">Imagens\Simulações\(nome do projeto)</b>.</p>
+  <h2 id="pjTitle">Qual é o projeto?</h2>
+  <p class="small" style="margin:-6px 0 12px;font-size:13px">O nome é a pasta onde tudo é salvo. Se ela <b style="color:var(--text)">já existe</b>, os arquivos entram nela; se <b style="color:var(--text)">não existe</b>, o app cria uma nova.</p>
   <input id="pjName" class="wide" style="padding:11px 12px;font-size:15px" placeholder="Ex.: Condomínio Jardim das Flores" maxlength="80">
+  <div id="pjRecBox" class="hide"><p class="small" style="margin:10px 0 0">Projetos recentes</p><div class="pjrec" id="pjRec"></div></div>
   <div class="pjdir">
     <span class="small">Salvar em</span>
     <b id="pjDir" title=""></b>
@@ -2793,11 +2800,11 @@ function photoStatus(p) {
   const its = p.items;
   if (!its.length) return p.calib ? ['Medida pronta', 'st-info'] : ['Falta a medida', 'st-warn'];
   const kind = its.some(i => i.type === 'screen') ? 'Tela' : its.some(i => ['can', 'pipe', 'box'].includes(i.type)) ? 'Infra' : 'Marcação';   // foto só com marcação não precisa de medida
-  return p.exported ? [kind + ' · baixada ✓', 'st-ok'] : [kind + ' · não baixada', 'st-work'];
+  return p.exported && (p.expIn == null || p.expIn.some(q => q.toLowerCase() === projNow.toLowerCase())) ? [kind + ' · baixada ✓', 'st-ok'] : [kind + ' · não baixada', 'st-work'];
 }
 function scheduleSave() {
   if (restoring) return; clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => idb.set('session', {v: 1, cur: photos.indexOf(cur), photos: photos.map(p => ({id: p.id, name: p.name, calib: p.calib, items: p.items, lightAuto: p.lightAuto, lightAngle: p.lightAngle, exported: p.exported, checks: p.checks, fixed: !!p.origBlob}))}), 700);
+  saveTimer = setTimeout(() => idb.set('session', {v: 1, cur: photos.indexOf(cur), photos: photos.map(p => ({id: p.id, name: p.name, calib: p.calib, items: p.items, lightAuto: p.lightAuto, lightAngle: p.lightAngle, exported: p.exported, expIn: p.expIn, checks: p.checks, fixed: !!p.origBlob}))}), 700);
 }
 async function restoreSession() {
   const s = await idb.get('session'); if (!s || !Array.isArray(s.photos) || !s.photos.length) return false;
@@ -2806,7 +2813,7 @@ async function restoreSession() {
     try {
       const blob = await idb.get('sess:b:' + m.id); if (!blob) continue;
       const p = addPhoto(await loadImg(URL.createObjectURL(blob)), m.name, blob, m.id);
-      p.calib = m.calib || null; p.items = m.items || []; p.lightAuto = m.lightAuto; p.lightAngle = m.lightAngle; p.exported = !!m.exported; p.checks = m.checks || [];
+      p.calib = m.calib || null; p.items = m.items || []; p.lightAuto = m.lightAuto; p.lightAngle = m.lightAngle; p.exported = !!m.exported; p.expIn = Array.isArray(m.expIn) ? m.expIn : undefined; p.checks = m.checks || [];
       if (m.fixed) { const ob = await idb.get('sess:o:' + m.id); if (ob) p.origBlob = ob; }
       if (p.calib && p.calib.wl) { if (p.calib.pts) changeCalib(p, () => {}); else rebuildCalib(p); }
     } catch (e) {}
@@ -2900,10 +2907,30 @@ $('#hTour').onclick = () => { $('#dlgHelp').close(); tourShow(0); };
 const anyDlg = () => !!document.querySelector('dialog[open]');
 
 /* ---------------- projeto: pede o nome ao abrir; o nome vira a pasta dos arquivos ---------------- */
-function askProject() {
+// projetos recentes: sugestões no campo e botões na janela de troca
+function rememberProj(v) { if (!v) return; const k = v.toLowerCase(); defaults.projs = [v, ...(defaults.projs || []).filter(q => q.toLowerCase() !== k)].slice(0, 12); saveDefaults(); fillProjList(); }
+function fillProjList() { const l = $('#projList'); l.innerHTML = ''; for (const v of defaults.projs || []) { const o = document.createElement('option'); o.value = v; l.appendChild(o); } }
+function showRecent() {
+  const r = $('#pjRec'), L = (defaults.projs || []).slice(0, 8), now = () => $('#pjName').value.trim().toLowerCase(); r.innerHTML = '';
+  for (const v of L) { const b = document.createElement('button'); b.textContent = v; b.title = v; b.classList.toggle('on', v.toLowerCase() === now()); b.onclick = () => { $('#pjName').value = v; showRecent(); $('#pjName').focus(); }; r.appendChild(b); }
+  $('#pjRecBox').classList.toggle('hide', !L.length);
+}
+/* Troca de projeto: daqui para a frente os arquivos vão para a pasta nova (o app usa a que já existe ou cria uma).
+   As fotos continuam abertas; as que só foram baixadas no projeto anterior voltam a aparecer como "não baixada". */
+let projDir = '', projNow = condoNorm(defaults.condo);
+function condoNorm(v) { return String(v || '').replace(/[\\/:*?"<>|@]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80); }
+function setProject(v, quiet) {
+  v = condoNorm(v); const changed = v !== projNow, old = projNow;
+  if (changed) for (const ph of photos) if (ph.exported && ph.expIn == null) ph.expIn = [old];   // baixadas antes desta versão: foi no projeto de até agora
+  projNow = v; $('#condo').value = v; defaults.condo = v; saveDefaults(); rememberProj(v);
+  if (!changed) return; listSig = null; renderList(); refreshUI();
+  if (!quiet) flash(v ? `Projeto: ${v}. Os próximos arquivos vão para ${projDir || 'Imagens\\Simulações'}\\${v}` : `Sem projeto: os próximos arquivos vão direto para ${projDir || 'Imagens\\Simulações'}`);
+}
+function askProject(sw) {
   const d = $('#dlgProj'), inp = $('#pjName'), n = photos.length, pend = photos.filter(p => p.items.length && !p.exported).length;
-  inp.value = defaults.condo || ''; $('#pjClose').checked = false; $('#pjKeepRow').classList.toggle('hide', !n);
-  $('#pjCloseTxt').innerHTML = !n ? '' : `Fechar ${n > 1 ? `as ${n} fotos que estavam abertas` : 'a foto que estava aberta'}<br><span class="small">${pend ? `${pend} ainda não ${pend > 1 ? 'foram baixadas e serão perdidas' : 'foi baixada e será perdida'}.` : 'Tudo já foi baixado.'} Deixe desmarcado para continuar de onde parou.</span>`;
+  $('#pjTitle').textContent = sw ? 'Trocar de projeto' : 'Qual é o projeto?'; $('#pjOk').textContent = sw ? 'Usar este projeto' : 'Começar'; $('#pjSkip').textContent = sw ? 'Cancelar' : 'Agora não';
+  inp.value = defaults.condo || ''; $('#pjClose').checked = false; showRecent(); $('#pjKeepRow').classList.toggle('hide', !n);
+  $('#pjCloseTxt').innerHTML = !n ? '' : `Fechar ${n > 1 ? `as ${n} fotos ${sw ? '' : 'que estavam '}abertas` : sw ? 'a foto aberta' : 'a foto que estava aberta'}<br><span class="small">${pend ? `${pend} ainda não ${pend > 1 ? 'foram baixadas e serão perdidas' : 'foi baixada e será perdida'}.` : 'Tudo já foi baixado.'} Deixe desmarcado para ${sw ? `continuar com ${n > 1 ? 'elas' : 'ela'} no novo projeto` : 'continuar de onde parou'}.</span>`;
   refreshFolder(); if (d.open) return Promise.resolve();
   d.showModal(); inp.focus(); inp.select();
   return new Promise(res => d.addEventListener('close', () => res(), {once: true}));
@@ -2911,13 +2938,13 @@ function askProject() {
 function projOk() {
   const v = $('#pjName').value.replace(/[\\/:*?"<>|@]+/g, ' ').replace(/\s+/g, ' ').trim(); if (!v) { $('#pjName').focus(); return; }
   if ($('#pjClose').checked) closeAllNow();
-  $('#condo').value = v; defaults.condo = v; saveDefaults(); $('#dlgProj').close();
+  $('#dlgProj').close(); setProject(v);
 }
 $('#pjOk').onclick = projOk; $('#pjSkip').onclick = () => $('#dlgProj').close();
 // pasta onde as simulações são salvas (pode ser trocada; precisa do app instalado na versão com essa função)
 const bridge = window.simulador || null;
 function showFolder(info) {
-  const has = !!info;
+  const has = !!info; projDir = has ? info.path : '';
   $('#pjDir').textContent = has ? info.path : 'Imagens\\Simulações'; $('#pjDir').title = has ? info.path : '';
   $('#pjDirReset').classList.toggle('hide', !has || info.isDefault);
   for (const id of ['#pjDirPick', '#pjDirOpen']) $(id).classList.toggle('hide', !bridge);
@@ -2927,10 +2954,12 @@ function showFolder(info) {
 async function refreshFolder() { try { showFolder(bridge ? await bridge.getFolder() : null); } catch (e) { showFolder(null); } }
 $('#pjDirPick').onclick = async () => { if (bridge) showFolder(await bridge.chooseFolder()); };
 $('#pjDirReset').onclick = async () => { if (bridge) showFolder(await bridge.resetFolder()); };
-$('#pjDirOpen').onclick = () => { if (bridge) bridge.openFolder(''); };
+$('#pjDirOpen').onclick = () => { if (bridge) bridge.openFolder(condoNorm($('#pjName').value)); };
 $('.condo > span').style.cursor = 'pointer';
-$('.condo > span').addEventListener('click', e => { e.preventDefault(); askProject(); });
+$('.condo > span').addEventListener('click', e => { e.preventDefault(); askProject(true); });
+$('#bProj').onclick = e => { e.preventDefault(); askProject(true); };
 refreshFolder();
+$('#pjName').addEventListener('input', showRecent);
 $('#pjName').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') projOk(); });
 
 /* ---------------- nome da imagem (vira o nome do arquivo ao baixar) ---------------- */
@@ -2954,7 +2983,7 @@ $('#photoName').addEventListener('blur', () => { if (cur) $('#photoName').value 
 /* ---------------- introdução (onboarding): passo a passo destacando cada parte da tela ---------------- */
 const TOUR = [
   [null, 'Bem-vindo ao Simulador de Telas', 'Em um minuto você vê o caminho inteiro, da foto da vistoria até a imagem pronta. Dá para pular agora e rever depois no botão <b>?</b> do topo.'],
-  ['.condo', '1. Projeto', 'Ao abrir, o app pede o <b>nome do projeto</b>, que vira a pasta onde tudo é salvo. Clique na <b>pastinha</b> para trocar o nome ou o <b>local de armazenamento</b>.'],
+  ['.condo', '1. Projeto', 'Ao abrir, o app pede o <b>nome do projeto</b>, que vira a pasta onde tudo é salvo. Para mudar de projeto sem fechar nada, escreva outro nome e aperte <b>Enter</b>, ou clique em <b>Trocar</b> (lá também muda o <b>local de armazenamento</b>).'],
   ['#bOpen', '2. Abra as fotos', 'Clique em <b>Abrir</b> ou arraste as fotos da vistoria para o app. Também abre o arquivo editável (<b>.simtela</b>) de um trabalho anterior.'],
   ['.tabs button[data-tab="medida"]', '3. Medida', 'Marque a <b>largura</b> (linha azul) e sempre a <b>altura</b> do teto ao piso (linha vermelha), com as medidas do croqui. Sem a altura, as medidas verticais são só estimadas. Para tela residencial, marque a <b>linha de referência</b> (ex.: topo da botoeira) e alinhe o topo ou a base da tela nela. Se uma parede vem na sua direção, marque a <b>parede lateral</b> para trabalhar nela em perspectiva. A <b>régua</b> confere qualquer medida. Se o ajuste automático atrapalhar, desligue na própria aba.'],
   ['.tabs button[data-tab="elem"]', '4. Telas', 'Clique em <b>Colocar tela</b> e marque o local com 2 cliques. Ela entra no tamanho real, com a base a 190 cm e a canaleta até o teto. Selecione a tela para ajustar sombra, brilho e reflexos.'],
@@ -4124,7 +4153,10 @@ $('#bModels').onclick = () => openModels();
 const baseName = n => n.replace(/\.[^.]+$/, '').replace(/_editavel$/, '');
 function condoName() { return ($('#condo').value || '').trim().replace(/[\\/:*?"<>|@]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80); }
 $('#condo').value = defaults.condo || '';
-$('#condo').addEventListener('input', () => { defaults.condo = $('#condo').value; saveDefaults(); });
+{ const inp = $('#condo');   // Enter ou sair do campo: troca o projeto; Esc: desiste
+  inp.addEventListener('change', () => setProject(inp.value)); inp.addEventListener('focus', () => inp.select());
+  inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') inp.blur(); else if (e.key === 'Escape') { inp.value = projNow; inp.blur(); } }); }
+fillProjList(); rememberProj(projNow);
 function download(blob, name) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = (condoName() ? condoName() + '@@' : '') + name;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
@@ -4145,7 +4177,7 @@ async function exportCurrent() {
   download(png, baseName(cur.name) + '_simulacao.png');
   await new Promise(r => setTimeout(r, 350));
   download(await projectBlob(cur), baseName(cur.name) + '_editavel.simtela');
-  cur.exported = true; sel = keep; render(); renderList(); refreshUI();
+  cur.expIn = [...(cur.exported && cur.expIn || []), condoName()]; cur.exported = true; rememberProj(condoName()); sel = keep; render(); renderList(); refreshUI();
   flash('Baixado: a imagem (PNG) e o arquivo editável (.simtela), para reabrir e editar depois.');
 }
 $('#bExport').onclick = exportCurrent;
@@ -4165,7 +4197,7 @@ fillColors();
   if (document.fonts) document.fonts.load('700 40px Montserrat').then(() => { if (cur) render(); });
   // ?img=a.jpg,b.jpg carrega fotos por URL (para testes)
   const qs = new URLSearchParams(location.search).get('img');
-  if (!qs) { await restoreSession(); await askProject(); if (!defaults.onboarded) tourShow(0); }
+  if (!qs) { await restoreSession(); await askProject(false); if (!defaults.onboarded) tourShow(0); }
   if (qs) for (const u of qs.split(',')) { const blob = await (await fetch(u)).blob(), p = addPhoto(await loadImg(URL.createObjectURL(blob)), u.split('/').pop(), blob); if (!cur) selectPhoto(p); renderList(); }
 })();
 </script>
