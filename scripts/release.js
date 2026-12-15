@@ -29,14 +29,21 @@ const [a, b, c] = pkg.version.split('.').map(Number);
 const next = kind === 'major' ? `${a + 1}.0.0` : kind === 'minor' ? `${a}.${b + 1}.0` : `${a}.${b}.${c + 1}`;
 pkg.version = next;
 fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
+// mantém o package-lock.json com a mesma versão (senão o npm o altera depois e o próximo release trava)
+const lockPath = path.join(root, 'package-lock.json');
+const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+lock.version = next;
+if (lock.packages && lock.packages['']) lock.packages[''].version = next;
+fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
 console.log(`\nVersão ${next}\n`);
 
 // apaga zips de versões antigas (são só cópias locais; todos ficam no GitHub)
-for (const f of fs.readdirSync(path.join(root, 'dist')).filter(f => f.endsWith('-win.zip'))) fs.rmSync(path.join(root, 'dist', f));
+const dist = path.join(root, 'dist');
+if (fs.existsSync(dist)) for (const f of fs.readdirSync(dist).filter(f => f.endsWith('-win.zip'))) fs.rmSync(path.join(dist, f));
 run('npm run build');
 const zip = path.join('dist', `Simulador-de-Telas-${next}-win.zip`);
 
-run('git add package.json');
+run('git add package.json package-lock.json');
 run(`git commit -m "Versão ${next}"`);
 run(`git tag v${next}`);
 run('git push');
