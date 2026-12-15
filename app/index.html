@@ -946,6 +946,24 @@ function stretchFlat(a, ratio, allowMiolo = true) {
   }
   return out;
 }
+/* Tela acesa é opaca: transparência no MEIO da imagem do modelo (PNG com vidro translúcido, buracos, recorte do fundo
+   branco que entrou na arte) vira o vidro preto da tela. Só o que encosta na borda (cantos arredondados, fundo
+   recortado em volta do aparelho) continua transparente. */
+const SOLID = new WeakMap();
+function solidArt(a, m) {
+  if (SOLID.has(a)) return SOLID.get(a);
+  const W = a.width, H = a.height, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d', {willReadFrequently: true}); g.drawImage(a, 0, 0);
+  const id = g.getImageData(0, 0, W, H), d = id.data, out = new Uint8Array(W * H), st = [];
+  for (let x = 0; x < W; x++) st.push(x, (H - 1) * W + x); for (let y = 0; y < H; y++) st.push(y * W, y * W + W - 1);
+  while (st.length) { const i = st.pop(); if (out[i] || d[i * 4 + 3] > 200) continue; out[i] = 1; const x = i % W; if (x > 0) st.push(i - 1); if (x < W - 1) st.push(i + 1); if (i >= W) st.push(i - W); if (i < W * (H - 1)) st.push(i + W); }
+  const gl = shellColor(m).map(v => Math.min(v, 40) * 0.45);
+  for (let i = 0; i < W * H; i++) {
+    if (out[i]) continue; const k = i * 4, w = Math.min(1, d[k + 3] / 127.5); d[k + 3] = 255; if (w >= 1) continue;   // meio-transparente: mantém a cor; quase vazio: vidro
+    for (let ch = 0; ch < 3; ch++) d[k + ch] = d[k + ch] * w + gl[ch] * (1 - w);
+  }
+  g.putImageData(id, 0, 0); SOLID.set(a, c); return c;
+}
 function artFor(s) {
   const m = getModel(s.model), a = m._art, ar = a.width / a.height, r = s.W / s.H;
   if (m.kind !== 'tela' || Math.abs(r - ar) / ar < 0.012) return a;
@@ -1358,7 +1376,7 @@ function shellColor(m) {
   return m._shell;
 }
 function drawDeviceSides(g, p, s, dev, br, tone) {
-  const col = shellColor(getModel(s.model)).map((v, i) => v + (tone ? tone.lift[i] * (1 - v / 255) : 0)), light = lightAngle(p) * Math.PI / 180, lx = Math.cos(light), ly = -Math.sin(light);
+  const col = shellColor(getModel(s.model)).map((v, i) => v + (tone ? Math.min(tone.lift[i] * 0.2, 6) * (1 - v / 255) : 0)), light = lightAngle(p) * Math.PI / 180, lx = Math.cos(light), ly = -Math.sin(light);
   for (const f of dev.faces) {
     const [b0, b1, f1, f0] = f.q, nrm = [[0, -1], [1, 0], [0, 1], [-1, 0]][f.side], lit = clamp(0.8 + 0.3 * (nrm[0] * lx + nrm[1] * ly) + (f.side === 0 ? 0.12 : f.side === 2 ? -0.15 : 0), 0.45, 1.15) * br;
     const lift = Math.max(...col) < 70 ? 6 : 0;   // carcaça preta: a lateral pega um pouco de luz (senão vira um borrão)
@@ -1631,7 +1649,7 @@ function drawDevice3D(g, p, s, dev, quick) {
   // a sombra é macia: pode ser calculada menor; o aparelho sai no tamanho da foto
   const size = mp => { const px = Math.max(1, bw / D3.max, bh / D3.max, Math.sqrt(bw * bh / mp)), gw = Math.max(1, Math.round(bw / px)), gh = Math.max(1, Math.round(bh / px)); if (D3.cv.width !== gw || D3.cv.height !== gh) { D3.cv.width = gw; D3.cv.height = gh; } gl.viewport(0, 0, gw, gh); gl.uniform2f(u.uGS, gw, gh); gl.uniform1f(u.uPx, bw / gw); };
   const c = screenCorners(p, s), am = quick && p._am3 ? p._am3 : (p._am3 = ambientOf(p, c)), tone = photoTone(p, c), br = s.bright == null ? deviceBright(p) : s.bright;
-  if (!D3.tex.has(geo)) D3.tex.set(geo, d3Tex(geo.rect)); if (!D3.env || D3.env.p !== p) { if (D3.env) gl.deleteTexture(D3.env.t); D3.env = {p, t: d3Tex(p.small)}; }
+  if (!D3.tex.has(geo)) D3.tex.set(geo, d3Tex(solidArt(geo.rect, m))); if (!D3.env || D3.env.p !== p) { if (D3.env) gl.deleteTexture(D3.env.t); D3.env = {p, t: d3Tex(p.small)}; }
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, D3.tex.get(geo)); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, D3.env.t); gl.uniform1i(u.uTex, 0); gl.uniform1i(u.uEnv, 1);
   const f1 = (n, v) => gl.uniform1f(u[n], v), v2 = (n, a) => gl.uniform2f(u[n], ...a), v3 = (n, a) => gl.uniform3f(u[n], ...a), v4 = (n, a) => gl.uniform4f(u[n], ...a), i1 = (n, v) => gl.uniform1i(u[n], v);
   v2('uOff', [x0, y0]); gl.uniformMatrix3fv(u.uHi, true, cal.Hi);
@@ -1689,7 +1707,9 @@ function drawScreen(g, p, s, quick) {
   if (dev) { if (dev.D > 0) drawDeviceSides(g, p, s, dev, s.bright == null ? autoBright(p, c) : s.bright, tone); c = dev.front; }
   const H = homography([[0, 0], [1, 0], [1, 1], [0, 1]], c); if (!H) return;
   const Hi = hInv(H); if (!Hi) return;
-  const rfK = dev && dev.D > 0 ? 0.1 : 0.24, glK = dev && dev.D > 0 ? 5 : 16, lift = tone ? tone.lift : [0, 0, 0];   // tela reta: vidro antirreflexo, preto fica preto e as cores firmes
+  // tela acesa é opaca e tem luz própria: o reflexo só aparece nas partes escuras, o preto sobe só um toque (como no 3D)
+  // e onde a imagem do modelo tiver transparência entra o vidro preto da tela, nunca a parede de trás
+  const rfK = 0.1, glK = 5, lift = tone ? tone.lift.map(v => Math.min(v * 0.2, 6)) : [0, 0, 0];
   const env = envPixels(p), eks = env.w / p.w, ecx = (c[0][0] + c[1][0] + c[2][0] + c[3][0]) / 4, ecy = (c[0][1] + c[1][1] + c[2][1] + c[3][1]) / 4, rf = [0, 0, 0];
   const xs = c.map(q => q[0]), ys = c.map(q => q[1]);
   const x0 = Math.max(0, Math.floor(Math.min(...xs)) - 1), x1 = Math.min(p.w, Math.ceil(Math.max(...xs)) + 1);
@@ -1698,8 +1718,8 @@ function drawScreen(g, p, s, quick) {
   // a imagem é sempre reamostrada a partir do original (sem perda)
   const tw = clamp(Math.round(wpx * 1.5), 16, 2400), th = clamp(Math.round(hpx * 1.5), 8, 1600);
   const tc = document.createElement('canvas'); tc.width = tw; tc.height = th;
-  const t = tc.getContext('2d', {willReadFrequently: true}); t.imageSmoothingQuality = 'high'; t.drawImage(artFor(s), 0, 0, tw, th);
-  const td = t.getImageData(0, 0, tw, th).data, br = s.bright == null ? autoBright(p, c) : s.bright;
+  const t = tc.getContext('2d', {willReadFrequently: true}); t.imageSmoothingQuality = 'high'; t.drawImage(isTela ? solidArt(artFor(s), getModel(s.model)) : artFor(s), 0, 0, tw, th);
+  const td = t.getImageData(0, 0, tw, th).data, br = s.bright == null ? (isTela ? deviceBright(p) : autoBright(p, c)) : s.bright;
   const img = g.getImageData(x0, y0, bw, bh), d = img.data, SS = [0.25, 0.75];
   for (let j = 0; j < bh; j++) for (let i = 0; i < bw; i++) {
     let r = 0, gg = 0, b = 0, n = 0; const kb = (j * bw + i) * 4;
@@ -1721,7 +1741,7 @@ function drawScreen(g, p, s, quick) {
       const al = ((td[k00 + 3] * (1 - ax) + td[k10 + 3] * ax) * (1 - ay) + (td[k01 + 3] * (1 - ax) + td[k11 + 3] * ax) * ay) / 255;
       for (let ch = 0; ch < 3; ch++) {
         const val = (td[k00 + ch] * (1 - ax) + td[k10 + ch] * ax) * (1 - ay) + (td[k01 + ch] * (1 - ax) + td[k11 + ch] * ax) * ay;
-        const dk = 1 - val / 255, sc = val * br + (rf[ch] + glT) * (dev && dev.D > 0 ? dk * dk : 1), lc = lift[ch];
+        const dk = 1 - val / 255, sc = val * br + (rf[ch] + glT) * dk * dk, lc = lift[ch];
         const o = (lc + sc * (1 - lc / 255)) * al + d[kb + ch] * (1 - al);
         if (ch === 0) r += o; else if (ch === 1) gg += o; else b += o;
       }
